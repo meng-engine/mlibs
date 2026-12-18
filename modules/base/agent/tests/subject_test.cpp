@@ -25,12 +25,12 @@ public:
         static constexpr std::array<control::Parameter, 1> add_parameters{{{"by", "integer", "how much (1 when none is given)", true}}};
         static constexpr std::array<control::Parameter, 1> set_parameters{{{"to", "integer", "the count from now on", false}}};
         static constexpr std::array<std::string_view, 1> set_examples{R"({"op":"counter.set","to":3})"};
-        static constexpr std::array<control::Way, 1> set_then{{{"read the count it has now", R"({"op":"counter.read"})"}}};
+        static constexpr std::array<control::Way, 1> set_next{{{"read the count it has now", R"({"op":"counter.read"})"}}};
         static constexpr std::array<control::CatalogEntry, 4> all{{
             {{"counter.read", openas::Effect::read, false}, "The count", {}, "json", control::Cost::instant, "", false, false, false},
             {{"counter.add", openas::Effect::reversible, false}, "Adds to the count", add_parameters, "json", control::Cost::instant, "counter.add with the opposite", false, false, false},
             {{"counter.reset", openas::Effect::irreversible, false}, "Forgets the count", {}, "json", control::Cost::instant, "", false, false, false, {}, "zero clear"},
-            {{"counter.set", openas::Effect::reversible, false}, "Sets the count", set_parameters, "json", control::Cost::instant, "counter.set to what it was", false, false, false, set_examples, "", set_then},
+            {{"counter.set", openas::Effect::reversible, false}, "Sets the count", set_parameters, "json", control::Cost::instant, "counter.set to what it was", false, false, false, set_examples, "", set_next},
         }};
         return all;
     }
@@ -90,6 +90,32 @@ Answered ask(agent::SubjectSession& session, std::string_view line) {
     expect(out.kind(out.records.size() - 1) == "result") << "an answer ends with its result";
     return out;
 }
+
+// A subject with a closed set and a rule (D-322).
+class Picture final : public agent::Subject {
+public:
+    std::string_view name() const noexcept override { return "picture"; }
+    std::string_view interface_name() const noexcept override { return "example.picture@1"; }
+    agent::Capabilities capabilities() const noexcept override { return {.observation = true}; }
+    std::span<const control::CatalogEntry> operations() const noexcept override {
+        static constexpr std::array<control::Parameter, 2> parameters{{{"format", "string", "how it is written", false, "png svg"}, {"scale", "number", "", true}}};
+        static constexpr std::array<control::CatalogEntry, 1> all{{
+            {{"picture.draw", openas::Effect::read, false}, "Draws the picture", parameters, "json", control::Cost::instant, "", false, false, false},
+        }};
+        return all;
+    }
+    control::Guide guide() const noexcept override {
+        static constexpr std::array<std::string_view, 1> applies{"picture.draw"};
+        static constexpr std::array<control::Rule, 1> rules{{{"known-formats", "A picture is written as PNG or SVG.", "Nothing else is drawn here.", applies, "picture.draw",
+                                                              R"({"op":"picture.draw","format":"gif"})", R"({"op":"picture.draw","format":"png"})"}}};
+        return {"A picture.", {}, rules};
+    }
+    void operate(std::string_view, const agent::Request& request, agent::Answer& answer) override {
+        ++operated;
+        answer.data(std::format("{{\"format\":{}}}", request["format"].dump()));
+    }
+    int operated = 0;
+};
 
 }  // namespace
 
@@ -211,6 +237,58 @@ UTest cases{"agent.subject", [] {
         expect(eq(counter.operated, 0)) << "finding reaches no subject's state";
     };
 
+    "a closed set takes its words only: another is refused before the subject, with the request again and the word meant; describe and find give the set and the rules (D-322)"_test = [] {
+        Picture picture;
+        agent::SubjectSession session({&picture});
+        const auto wrong = ask(session, R"({"op":"picture.draw","format":"svgz","scale":2})");
+        expect(wrong.error() == "invalid-argument" && eq(picture.operated, 0)) << "refused before the subject is asked";
+        expect(fatal(!wrong.next().empty()));
+        expect(eq(wrong.next().front(), std::string(R"({"op":"picture.draw","format":"svg","scale":2})"))) << "the request again, the word it most likely means";
+        expect(eq(ask(session, wrong.next().front()).exit_code(), std::int64_t{0}) && eq(picture.operated, 1)) << "and it runs as sent";
+        expect(eq(ask(session, R"({"op":"picture.draw","format":"tiff"})").next().front(), std::string(R"({"op":"picture.draw","format":"png"})"))) << "none near: the set's first";
+        const auto described = ask(session, R"({"op":"describe","operation":"picture.draw"})");  // kept: its nodes point into it
+        const auto whole = described.records[0].root()["data"];
+        expect(whole["parameters"][0]["values"].dump() == R"(["png","svg"])" && !whole["parameters"][1]["values"]) << whole.dump();
+        const auto subject = ask(session, R"({"op":"describe","subject":"picture"})");
+        const auto brief = subject.records[0].root()["data"];
+        expect(brief["rules"][0]["name"].text() == "known-formats" && brief["rules"][0]["applies"].dump() == R"(["picture.draw"])" &&
+               brief["rules"][0]["bad"].dump() == R"({"op":"picture.draw","format":"gif"})") << brief.dump();
+        const auto found = ask(session, R"({"op":"find","q":"which formats can a picture be written as"})");
+        const auto rule = found.records[0].root()["data"]["found"][0];
+        expect(rule["kind"].text() == "rule" && rule["requests"][0].dump() == R"({"op":"picture.draw","format":"png"})") << rule.dump();
+        expect(ask(session, R"({"op":"picture.draw","format":"gif"})").error() == "invalid-argument") << "the rule's refused request is refused";
+    };
+
+    "a catalog carried and reached elsewhere is listed apart, described and found with its command; asked here, it runs nothing and answers that command (G3)"_test = [] {
+        Counter counter;
+        Picture picture;
+        agent::CatalogSubject carried("picture", "example.picture@1", picture.operations(), picture.guide());
+        agent::SubjectSession session({&counter}, {.carried = {{&carried, "tool agent <operation> <app>"}}});
+        const auto who = ask(session, R"({"op":"subjects"})");
+        const auto data = who.records[0].root()["data"];
+        expect(eq(data["subjects"].size(), std::size_t{1}) && data["carried"][0]["name"].text() == "picture" &&
+               data["carried"][0]["through"].text() == "tool agent <operation> <app>")
+            << "held and carried apart: " << data.dump();
+        const auto brief = ask(session, R"({"op":"describe","subject":"picture"})");
+        expect(brief.records[0].root()["data"]["rules"][0]["name"].text() == "known-formats" && brief.records[0].root()["data"]["through"].text() == "tool agent <operation> <app>");
+        const auto whole = ask(session, R"({"op":"describe","operation":"picture.draw"})");
+        expect(whole.records[0].root()["data"]["through"].text() == "tool agent picture.draw <app>") << "an operation: its command whole";
+        const auto found = ask(session, R"({"op":"find","q":"draw the picture"})");
+        const auto best = found.records[0].root()["data"]["found"][0];
+        expect(best["name"].text() == "picture.draw" && best["through"].text() == "tool agent picture.draw <app>") << best.dump();
+        expect(!ask(session, R"({"op":"find","q":"count"})").records[0].root()["data"]["found"][0]["through"]) << "a subject held has none";
+        const auto asked = ask(session, R"({"op":"picture.draw","format":"png"})");
+        expect(asked.error() == "not-found" && eq(asked.exit_code(), std::int64_t{1}) && eq(picture.operated, 0));
+        expect(asked.records[0].root()["hint"].text() == "tool agent picture.draw <app>") << asked.records[0].root().dump();
+        expect(asked.next() == std::vector<std::string>{R"({"op":"describe","operation":"picture.draw"})"});
+        const auto log = ask(session, R"({"op":"log","failed":true})");
+        expect(log.records[0].root()["data"]["facts"][0]["subject"].text() == "picture") << "on record as any failure";
+        // A subject held is never shadowed by one carried of its name.
+        agent::CatalogSubject twin("counter", "example.counter@1", picture.operations());
+        agent::SubjectSession both({&counter}, {.carried = {{&twin, "elsewhere <operation>"}}});
+        expect(!ask(both, R"({"op":"subjects"})").records[0].root()["data"]["carried"]);
+    };
+
     "what was asked is on record as facts: a change and a failure each one, with a number its result and its log line carry (D-186, norm 11)"_test = [] {
         mlibs::log::set_log_history(64);
         mlibs::log::set_log_filter("agent.counter=info").value();
@@ -317,9 +395,9 @@ UTest cases{"agent.subject", [] {
         for (const std::string& way : lacking.next()) expect(eq(ask(session, way).exit_code(), std::int64_t{0})) << way;
         // Done, it says what follows: the reading that shows what the change did. A failure says none.
         const auto done = ask(session, R"({"op":"counter.set","to":5})");
-        const auto then = done.records.back().root()["then"];
-        expect(eq(then.size(), std::size_t{1}) && then[0]["why"].text() == "read the count it has now" && then[0]["request"].dump() == R"({"op":"counter.read"})");
-        expect(!ask(session, R"({"op":"counter.set","to":-1})").records.back().root()["then"] && !ask(session, R"({"op":"counter.read"})").records.back().root()["then"]);
+        const auto next = done.records.back().root()["next"];
+        expect(eq(next.size(), std::size_t{1}) && next[0]["why"].text() == "read the count it has now" && next[0]["request"].dump() == R"({"op":"counter.read"})");
+        expect(!ask(session, R"({"op":"counter.set","to":-1})").records.back().root()["next"] && !ask(session, R"({"op":"counter.read"})").records.back().root()["next"]);
         // The subject's own failure, which names no way out, carries the operation's.
         expect(ask(session, R"({"op":"counter.set","to":-1})").next() == lacking.next());
 

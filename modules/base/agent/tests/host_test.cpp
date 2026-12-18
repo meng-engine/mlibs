@@ -168,8 +168,96 @@ static UTest cases{"agent.host", [] {
         std::ostringstream how;
         const std::array asking_how{std::string_view("describe"), std::string_view("--help")};
         expect(eq(agent::command_line(session, asking_how, how, errors), 0) && !how.str().contains("not-found") && how.str().contains("subjects")) << how.str();
+        // Nothing asked: the help, as `--help`.
         std::ostringstream none;
-        expect(eq(agent::command_line(session, {}, none, errors), 2));
+        expect(eq(agent::command_line(session, {}, none, errors), 0) && none.str().contains("A count.") && none.str().contains("    counter ")) << none.str();
+    };
+
+    "the command tree is the catalogs' (D-324): help, nested names, a program's own commands, version, an agent's sheets"_test = [] {
+        Counter counter;
+        agent::SubjectSession session({&counter}, {.command_line = true});
+        int mounted = 0;
+        const agent::CommandLine how{.product = "counter",
+                                     .version = "1.2.3",
+                                     .mounts = {{.name = "serve", .summary = "Serves the count to others", .run = [&](std::span<const std::string_view> rest, std::ostream&, std::ostream&) {
+                                                     mounted = static_cast<int>(rest.size());
+                                                     return 0;
+                                                 }}}};
+        const auto ran = [&](std::initializer_list<std::string_view> given, int& code) {
+            std::ostringstream out, errors;
+            code = agent::command_line(session, words(given), out, errors, how);
+            return out.str() + errors.str();
+        };
+        int code = -1;
+        // The help: what it is, its commands from the catalog (a product's own without the product), its own words and commands.
+        const std::string help = ran({"--help"}, code);
+        expect(eq(code, 0) && help.contains("A count.") && help.contains("add") && help.contains("Adds to the count") && help.contains("serve") &&
+               help.contains("find") && help.contains("holds the terminal") && help.contains("--agent-skill-doc"))
+            << help;
+        expect(ran({"--version"}, code).contains("counter 1.2.3") && eq(code, 0));
+        // A program's own command runs with the words after it.
+        expect(eq(agent::command_line(session, words({"serve", "a", "b"}), std::cout, std::cerr, how), 0) && eq(mounted, 2));
+        // An operation by its parts as words: `counter add 2` is counter.add.
+        expect(ran({"counter", "add", "2"}, code).contains(R"("count":2)") && eq(code, 0)) << ran({"counter", "add", "2"}, code);
+        // An agent's sheet: the program at the root, an operation below it.
+        const std::string root_sheet = ran({"--agent-skill-doc"}, code);
+        expect(eq(code, 0) && root_sheet.starts_with("# counter\n") && root_sheet.contains("`counter add` — Adds to the count") && root_sheet.contains("counter subjects")) << root_sheet;
+        const std::string add_sheet = ran({"add", "--agent-skill-doc"}, code);
+        expect(eq(code, 0) && add_sheet.starts_with("# counter add\n") && add_sheet.contains("`--by` (integer, optional)") && add_sheet.contains("undone by")) << add_sheet;
+        expect(ran({"nothing", "--agent-skill-doc"}, code).contains("no command `nothing`") && eq(code, 2));
+        // An operation's --help is still it described whole, as records.
+        expect(ran({"add", "--help"}, code).contains(R"("name":"counter.add")") && eq(code, 0));
+        // The tree and the sheets agree, by cmdline's own check: each command a sheet, each command line in one parses.
+        const std::string agreed = ran({"--agent-skill-check"}, code);
+        expect(eq(code, 0) && agreed.empty()) << agreed;
+    };
+
+    "a carried catalog is the mount's: not in the tree, in the sheet through its command, no MCP tool (G3)"_test = [] {
+        static constexpr std::array<control::Parameter, 1> read_parameters{{{"unit", "string", "", true, "bar psi"}}};
+        static constexpr std::array<std::string_view, 1> read_examples{R"({"op":"gauge.read","unit":"bar"})"};
+        static constexpr std::array<control::CatalogEntry, 1> gauge{{
+            {{"gauge.read", openas::Effect::read, false}, "The pressure a running gauge shows", read_parameters, "json", control::Cost::instant, "", false, false, false, read_examples},
+        }};
+        static constexpr std::array<std::string_view, 2> steps{R"({"op":"gauge.read","unit":"psi"})", R"({"op":"describe","operation":"gauge.read"})"};
+        static constexpr std::array<control::Task, 1> tasks{{{"read-pressure", "Read the pressure in psi", steps}}};
+        Counter counter;
+        agent::CatalogSubject carried("gauge", "example.gauge@1", gauge, {"A gauge.", tasks});
+        agent::SubjectSession session({&counter}, {.carried = {{&carried, "counter gauges <operation> <gauge>"}}, .command_line = true});
+        const agent::CommandLine how{.product = "counter", .mounts = {{.name = "gauges", .summary = "A running gauge's operations", .run = {}}}};
+        const auto ran = [&](std::initializer_list<std::string_view> given, int& code) {
+            std::ostringstream out, errors;
+            code = agent::command_line(session, words(given), out, errors, how);
+            return out.str() + errors.str();
+        };
+        int code = -1;
+        const std::string help = ran({"--help"}, code);
+        expect(eq(code, 0) && help.contains("gauges") && !help.contains("pressure")) << "the tree has the mount, not the carried operations: " << help;
+        const std::string sheet = ran({"--agent-skill-doc"}, code);
+        expect(sheet.contains("## Tasks through `counter gauges <operation> <gauge>`") && sheet.contains("counter gauges gauge.read <gauge> --unit psi\n") &&
+               sheet.contains("counter describe --operation gauge.read\n") && sheet.contains("- `counter gauges <operation> <gauge>` — gauge.read"))
+            << sheet;
+        expect(!sheet.contains("`counter gauge read`") && sheet.starts_with("# counter\n\nA count.")) << "the program's own about, not the carried one's";
+        const std::string read_sheet = ran({"gauge.read", "--agent-skill-doc"}, code);
+        expect(eq(code, 0) && read_sheet.starts_with("# counter gauges gauge.read <gauge>\n") && read_sheet.contains("counter gauges gauge.read <gauge> --unit bar")) << read_sheet;
+        // Asked here, it says the command.
+        const std::string asked = ran({"gauge", "read"}, code);
+        expect(eq(code, 1) && asked.contains(R"("hint":"counter gauges gauge.read <gauge>")")) << asked;
+        const std::string listed = agent::mcp_reply(session, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
+        expect(!listed.contains("gauge_read") && listed.contains("counter_read")) << listed;
+        const std::string agreed = ran({"--agent-skill-check"}, code);
+        expect(eq(code, 0) && agreed.empty()) << "the carried commands parse under their mount: " << agreed;
+    };
+
+    "a sheet whose command line the tree does not take is a problem the check names"_test = [] {
+        static constexpr std::array<control::Parameter, 1> parameters{{{"unit", "string", "", true}}};
+        static constexpr std::array<std::string_view, 1> wrong{R"({"op":"meter.read","units":"bar"})"};
+        static constexpr std::array<control::CatalogEntry, 1> meter{{
+            {{"meter.read", openas::Effect::read, false}, "A reading", parameters, "json", control::Cost::instant, "", false, false, false, wrong},
+        }};
+        agent::CatalogSubject held("meter", "example.meter@1", meter, {"A meter.", {}});
+        agent::SubjectSession session({&held}, {.command_line = true});
+        std::ostringstream out, errors;
+        expect(eq(agent::command_line(session, words({"--agent-skill-check"}), out, errors, {.product = "tool"}), 1) && out.str().contains("--units")) << out.str();
     };
 
     "what holds the terminal is a person's command line's: run there, refused elsewhere with the way, no MCP tool"_test = [] {

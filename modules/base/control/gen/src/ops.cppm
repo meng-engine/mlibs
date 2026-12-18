@@ -24,6 +24,8 @@ struct OpParameter {
     // `lattice-2d`: a cell [x, y] or a region [x, y, width, height] of a lattice of two dimensions. A world of
     // three dimensions adds forms (a ray, a volume) beside these; an operation's existing parameter keeps its own.
     std::string space;
+    // A closed set: the words it takes (`values`), none outside them; empty, any value of its type.
+    std::vector<std::string> values;
 };
 struct Operation {
     std::string name, effect, summary, result, cost = "instant", undo;
@@ -38,13 +40,21 @@ struct Operation {
     std::vector<OpParameter> parameters;
     std::vector<std::string> examples;  // requests of it, each a JSON object on one line
     std::vector<std::string> keywords;  // words an intent may use for it that its summary does not
-    std::vector<std::pair<std::string, std::string>> then;  // what follows it: why, and the request (a JSON object on one line)
+    std::vector<std::pair<std::string, std::string>> next;  // what to send next when it is done: why, and the request (a JSON object on one line)
     int line = 0;
 };
-// A task to begin with (D-186): the requests that do it, in order, each a JSON object on one line.
+// A task to begin with (D-186): the requests that do it, in order, each a JSON object on one line; `doc`, when to
+// do it and how to tell it worked.
 struct Task {
-    std::string name, summary;
+    std::string name, summary, doc;
     std::vector<std::string> steps;
+    int line = 0;
+};
+// What must hold of a kind of request (D-324): the operations it applies to, the checker that holds it (`lint <rule>`,
+// or an operation, `<product>/<operation>` when it is another catalog's), and a request it refuses and one it takes.
+struct Rule {
+    std::string name, summary, why, check, bad, good;
+    std::vector<std::string> applies;
     int line = 0;
 };
 // An agent player's tier (plan §8.4): what it is shown, how soon its actions
@@ -62,6 +72,10 @@ struct Catalog {
     std::vector<Operation> operations;
     std::vector<Tier> tiers;
     std::vector<Task> tasks;
+    std::vector<Rule> rules;
+    // What it names of other catalogs, by whole name (`omui/ui.capture`): a step, a request sent next, what a rule
+    // applies to. The workspace's lint finds each in its catalog; a program that carries both resolves it.
+    std::vector<std::string> refers;
 };
 
 // The catalog in `text` — its JSON snapshot, `{"ops": {…}}` — (named `file`

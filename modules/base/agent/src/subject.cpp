@@ -34,6 +34,23 @@ std::string requests(std::span<const std::string_view> lines) {
     return out + "]";
 }
 
+// A set's words, a space between, as a JSON array.
+std::string words_json(std::string_view words) {
+    std::string out = "[";
+    for (const auto word : std::views::split(words, ' '))
+        if (!std::string_view(word).empty()) out += std::format("{}{}", out.size() > 1 ? "," : "", json_text(std::string_view(word)));
+    return out + "]";
+}
+
+// A rule as `describe` gives it.
+std::string rule_json(const mlibs::control::Rule& rule) {
+    std::string applies = "[";
+    for (const std::string_view name : rule.applies) applies += std::format("{}{}", applies.size() > 1 ? "," : "", json_text(name));
+    return std::format("{{\"name\":{},\"summary\":{},\"why\":{},\"applies\":{}],\"check\":{}{}{}}}", json_text(rule.name), json_text(rule.summary), json_text(rule.why), applies,
+                       json_text(rule.check), rule.bad.empty() ? std::string() : std::format(",\"bad\":{}", rule.bad),
+                       rule.good.empty() ? std::string() : std::format(",\"good\":{}", rule.good));
+}
+
 // Briefly: what it is and the tasks to begin with (its catalog's guide), then each operation's name, effect and a line.
 std::string brief(const Subject& subject) {
     const mlibs::control::Guide guide = subject.guide();
@@ -43,8 +60,14 @@ std::string brief(const Subject& subject) {
         out += "\"tasks\":[";
         for (std::size_t index = 0; index < guide.tasks.size(); ++index) {
             const mlibs::control::Task& task = guide.tasks[index];
-            out += std::format("{}{{\"name\":{},\"summary\":{},\"steps\":{}}}", index ? "," : "", json_text(task.name), json_text(task.summary), requests(task.steps));
+            out += std::format("{}{{\"name\":{},\"summary\":{},{}\"steps\":{}}}", index ? "," : "", json_text(task.name), json_text(task.summary),
+                               task.doc.empty() ? std::string() : std::format("\"doc\":{},", json_text(task.doc)), requests(task.steps));
         }
+        out += "],";
+    }
+    if (!guide.rules.empty()) {
+        out += "\"rules\":[";
+        for (std::size_t index = 0; index < guide.rules.size(); ++index) out += std::format("{}{}", index ? "," : "", rule_json(guide.rules[index]));
         out += "],";
     }
     out += "\"operations\":[";
@@ -59,7 +82,7 @@ std::string brief(const Subject& subject) {
     return out;
 }
 
-// One operation whole: its parameters, what it answers, its cost, how it is undone.
+// One operation whole: its parameters, what it answers, its cost, how it is undone, what to send next.
 std::string whole(const mlibs::control::CatalogEntry& entry) {
     std::string out = std::format("{{\"name\":{},\"effect\":{},\"summary\":{},\"parameters\":[", json_text(entry.operation.name),
                                   json_text(openas::name(entry.operation.effect)), json_text(entry.summary));
@@ -67,12 +90,17 @@ std::string whole(const mlibs::control::CatalogEntry& entry) {
     for (const mlibs::control::Parameter& parameter : entry.parameters) {
         if (!first) out += ',';
         first = false;
-        out += std::format("{{\"name\":{},\"type\":{},\"doc\":{},\"optional\":{}}}", json_text(parameter.name), json_text(parameter.type), json_text(parameter.doc),
-                           parameter.optional);
+        out += std::format("{{\"name\":{},\"type\":{},\"doc\":{},\"optional\":{}{}}}", json_text(parameter.name), json_text(parameter.type), json_text(parameter.doc),
+                           parameter.optional, parameter.values.empty() ? std::string() : std::format(",\"values\":{}", words_json(parameter.values)));
     }
     out += std::format("],\"result\":{},\"cost\":{},\"undo\":{},\"undoable\":{},\"cancellable\":{}", json_text(entry.result), json_text(cost_name(entry.cost)),
                        json_text(entry.undo), entry.undoable, entry.cancellable);
     if (!entry.examples.empty()) out += std::format(",\"examples\":{}", requests(entry.examples));
+    if (!entry.next.empty()) {
+        out += ",\"next\":[";
+        for (std::size_t index = 0; index < entry.next.size(); ++index) out += std::format("{}{}", index ? "," : "", way_out(entry.next[index].why, entry.next[index].request));
+        out += "]";
+    }
     return out + "}";
 }
 
@@ -149,6 +177,45 @@ std::string answered(const Request& request) {
     return out + "\"answer\":\"yes\"}";
 }
 
+// Of a closed set (its words a space between), the word `given` means: the one it begins or that begins it, else
+// the fewest letters off (of equals, the set's order); the set's first when none is within two.
+std::string_view word_meant(std::string_view words, std::string_view given) {
+    std::string_view best;
+    std::size_t least = 3;
+    for (const auto part : std::views::split(words, ' ')) {
+        const std::string_view word(part.begin(), part.end());
+        if (word.empty()) continue;
+        if (best.empty() && least == 3) best = word;  // the set's first, failing a nearer one
+        const std::size_t distance = !given.empty() && (word.starts_with(given) || given.starts_with(word)) ? 0 : apart(given, word);
+        if (distance < least) least = distance, best = word;
+    }
+    return best;
+}
+
+// A carried subject's command with the operation in it: "mstudio agent <operation> <app>" for ui.capture is
+// "mstudio agent ui.capture <app>".
+std::string through_of(std::string_view pattern, std::string_view operation) {
+    std::string out(pattern);
+    if (const auto at = out.find("<operation>"); at != std::string::npos) out.replace(at, 11, operation);
+    else out += std::format(" {}", operation);
+    return out;
+}
+
+// A JSON object with one member more, at its end.
+std::string with_member(std::string object, std::string_view key, std::string_view text) {
+    if (object.empty() || object.back() != '}') return object;
+    object.pop_back();
+    return object + std::format("{}{}:{}}}", object.size() > 1 ? "," : "", json_text(key), json_text(text));
+}
+
+// The request again, `name` set to `word`.
+std::string with_word(const Request& request, std::string_view name, std::string_view word) {
+    std::string out = "{";
+    for (const auto& [key, value] : request.document->root().members())
+        out += std::format("{}{}:{}", out.size() > 1 ? "," : "", json_text(key), key == name ? json_text(word) : value.dump());
+    return out + "}";
+}
+
 }  // namespace
 
 SubjectSession::SubjectSession(std::vector<Subject*> subjects, SessionOptions options) : subjects_(std::move(subjects)), options_(std::move(options)) {
@@ -158,6 +225,19 @@ SubjectSession::SubjectSession(std::vector<Subject*> subjects, SessionOptions op
 
 void SubjectSession::poll() {
     for (Subject* subject : subjects_) subject->poll();
+}
+
+std::vector<Subject*> SubjectSession::reachable() const {
+    std::vector<Subject*> all = subjects_;
+    for (const Carried& carried : options_.carried)
+        if (carried.subject && std::ranges::none_of(subjects_, [&](const Subject* held) { return held->name() == carried.subject->name(); })) all.push_back(carried.subject);
+    return all;
+}
+
+std::string SubjectSession::through(const Subject& subject, std::string_view operation) const {
+    if (std::ranges::contains(subjects_, &subject)) return {};
+    const auto carried = std::ranges::find(options_.carried, &subject, &Carried::subject);
+    return carried == options_.carried.end() ? std::string() : through_of(carried->through, operation);
 }
 
 namespace {
@@ -230,6 +310,13 @@ void SubjectSession::dispatch(std::string_view line, const Reply& reply) {
     if (request.op == "subjects" || request.op == "help") {
         std::string out = "{\"subjects\":[";
         for (std::size_t index = 0; index < subjects_.size(); ++index) out += (index ? "," : "") + described(*subjects_[index]);
+        // What the program carries and reaches elsewhere: each with the command that reaches it.
+        const std::vector<Subject*> all = reachable();
+        if (all.size() > subjects_.size()) {
+            out += "],\"carried\":[";
+            for (std::size_t index = subjects_.size(); index < all.size(); ++index)
+                out += (index > subjects_.size() ? "," : "") + with_member(described(*all[index]), "through", through(*all[index], "<operation>"));
+        }
         // The session's own requests, so that nothing but this answer is needed to go on.
         out += std::format("],\"session\":[{},{},{},{}]}}",
                            way_out("what a subject is, the tasks to begin with and its operations", describing_subject(subjects_.empty() ? std::string_view("…") : subjects_.front()->name())),
@@ -263,11 +350,15 @@ void SubjectSession::dispatch(std::string_view line, const Reply& reply) {
         const auto limit = static_cast<std::size_t>(std::clamp<std::int64_t>(request["limit"].integer().value_or(5), 1, 20));
         std::string out = "{\"found\":[";
         bool first = true;
-        for (const Found& found : find(subjects_, *query, limit)) {
+        const std::vector<Subject*> all = reachable();
+        for (const Found& found : find(all, *query, limit)) {
             std::string sent = "[";
             for (std::size_t index = 0; index < found.requests.size(); ++index) sent += std::format("{}{}", index ? "," : "", found.requests[index]);
-            out += std::format("{}{{\"kind\":{},\"subject\":{},\"name\":{},\"summary\":{},\"requests\":{}]}}", first ? "" : ",", json_text(found.kind), json_text(found.subject),
-                               json_text(found.name), json_text(found.text), sent);
+            // A carried subject's: the command that reaches it.
+            const auto owner = std::ranges::find(all, found.subject, [](const Subject* each) { return each->name(); });
+            const std::string reached = owner == all.end() ? std::string() : through(**owner, found.kind == "operation" ? std::string_view(found.name) : std::string_view("<operation>"));
+            out += std::format("{}{{\"kind\":{},\"subject\":{},\"name\":{},\"summary\":{},\"requests\":{}]{}}}", first ? "" : ",", json_text(found.kind), json_text(found.subject),
+                               json_text(found.name), json_text(found.text), sent, reached.empty() ? std::string() : std::format(",\"through\":{}", json_text(reached)));
             first = false;
         }
         out += "]";
@@ -287,8 +378,9 @@ void SubjectSession::dispatch(std::string_view line, const Reply& reply) {
         const auto operation = request["operation"].text();
         const auto named = request["subject"].text();
         Subject* candidate = nullptr;
+        const std::vector<Subject*> all = reachable();
         // An operation is found by its whole name in whichever subject lists it (as one is run); a subject by its name.
-        for (Subject* each : subjects_) {
+        for (Subject* each : all) {
             if (named) {
                 if (each->name() == *named) candidate = each;
             } else if (operation) {
@@ -300,14 +392,14 @@ void SubjectSession::dispatch(std::string_view line, const Reply& reply) {
         }
         // An operation no subject lists: the one whose name it begins with says so, with the nearest names.
         if (!candidate && operation && !named)
-            for (Subject* each : subjects_)
+            for (Subject* each : all)
                 if (operation->starts_with(std::string(each->name()) + ".")) candidate = each;
         if (!candidate) {
             const std::string here = ways({way_out("who is here", who_is_here)});
             if (named) return answer.fail(openas::error_code::not_found, std::format("no subject here is named `{}` (ask `subjects`)", *named), openas::exit_code::failed, here);
             if (operation)
                 return answer.fail(openas::error_code::not_found, std::format("no subject here has an operation `{}` (ask `subjects`)", *operation),
-                                   openas::exit_code::failed, nearest(subjects_, *operation));
+                                   openas::exit_code::failed, nearest(all, *operation));
             return answer.fail(openas::error_code::invalid_argument, "`describe` says which: a `subject`, or an `operation` by its whole name", openas::exit_code::failed, here);
         }
         if (operation) {
@@ -315,14 +407,15 @@ void SubjectSession::dispatch(std::string_view line, const Reply& reply) {
             const auto entry = std::ranges::find_if(entries, [&](const auto& listed) { return listed.operation.name == *operation; });
             if (entry == entries.end())
                 return answer.fail(openas::error_code::not_found, std::format("`{}` has no operation `{}`", candidate->name(), *operation), openas::exit_code::failed,
-                                   nearest(subjects_, *operation));
-            answer.data(whole(*entry));
+                                   nearest(all, *operation));
+            answer.data(with_member(whole(*entry), "through", through(*candidate, *operation)));
         } else if (const std::string_view listing = request["detail"].text() == "full" ? mlibs::apart::present(candidate->listing()) : std::string_view{};
                    !listing.empty()) {
             // A subject's listing is data a page may carry apart until it is first asked for (mlibs.apart): present first.
             answer.data(listing);
         } else {
-            answer.data(brief(*candidate));
+            const std::string reached = through(*candidate, "<operation>");
+            answer.data(reached.empty() ? brief(*candidate) : with_member(brief(*candidate), "through", reached));
         }
         answer.result();
         return;
@@ -347,8 +440,22 @@ void SubjectSession::dispatch(std::string_view line, const Reply& reply) {
                                 .outcome = std::string(code), .text = text, .request = std::string(line)});
     };
     if (!found) {
+        // A carried subject's: run nothing; answer the command that reaches it, and the operation described.
+        for (const Subject* carried : reachable())
+            for (const mlibs::control::CatalogEntry& entry : carried->operations())
+                if (entry.operation.name == request.op) {
+                    const std::string command = through(*carried, request.op);
+                    const std::string text = std::format("`{}` is `{}`'s, which this program reaches through a command, not in this session: `{}`", request.op, carried->name(), command);
+                    const std::uint64_t number = options_.facts->reserve();
+                    answer.fact(number);
+                    answer.error(openas::error_code::not_found, text, ways({way_out(std::format("what `{}` takes and answers", request.op), describing(request.op))}), command);
+                    answer.result(openas::exit_code::failed);
+                    options_.facts->record({.id = number, .subject = std::string(carried->name()), .operation = request.op, .effect = entry.operation.effect, .actor = options_.actor,
+                                            .outcome = std::string(openas::error_code::not_found), .text = text, .request = std::string(line)});
+                    return;
+                }
         fail(openas::Effect::read, openas::error_code::not_found, std::format("no subject here has an operation `{}` (ask `subjects`, then `describe` one)", request.op),
-             openas::exit_code::failed, nearest(subjects_, request.op));
+             openas::exit_code::failed, nearest(reachable(), request.op));
         return;
     }
     // What holds a terminal is a person's command line's to run.
@@ -386,12 +493,27 @@ void SubjectSession::dispatch(std::string_view line, const Reply& reply) {
                  ways_of(*found));
             return;
         }
+    // A closed set takes its words only: one outside it is refused here, before the subject guesses at it, with
+    // the set and the request again with the word it most likely means.
+    for (const mlibs::control::Parameter& parameter : found->parameters) {
+        if (parameter.values.empty()) continue;
+        const mlibs::json::Node given = request[parameter.name];
+        if (!given) continue;
+        const std::string word = given.text().value_or(given.dump());
+        if (!word.empty() && std::format(" {} ", parameter.values).contains(std::format(" {} ", word))) continue;
+        const std::string_view meant = word_meant(parameter.values, word);
+        fail(found->operation.effect, openas::error_code::invalid_argument,
+             std::format("`{}`: `{}` is `{}`, not one of its set ({})", request.op, parameter.name, word, parameter.values), openas::exit_code::failed,
+             ways({way_out(std::format("the same request with `{}`", meant), with_word(request, parameter.name, meant)),
+                   way_out(std::format("what `{}` takes and answers", found->operation.name), describing(found->operation.name))}));
+        return;
+    }
     // A failure the subject answers without a way out still carries the operation's.
     answer.otherwise(ways_of(*found));
-    if (!found->then.empty()) {
+    if (!found->next.empty()) {
         std::string follows = "[";
-        for (const mlibs::control::Way& way : found->then) follows += std::format("{}{}", follows.size() > 1 ? "," : "", way_out(way.why, way.request));
-        answer.then(follows + "]");
+        for (const mlibs::control::Way& way : found->next) follows += std::format("{}{}", follows.size() > 1 ? "," : "", way_out(way.why, way.request));
+        answer.next(follows + "]");
     }
     // Who asks is the session's to say: its owner when it has one, never the line's own claim.
     Request decided = request;
@@ -412,6 +534,10 @@ void SubjectSession::dispatch(std::string_view line, const Reply& reply) {
     });
     subject->operate(decided.op, decided, answer);
     if (!answer.finished() && !answer.deferred()) answer.result();
+}
+
+void CatalogSubject::operate(std::string_view operation, const Request&, Answer& answer) {
+    answer.fail(openas::error_code::not_found, std::format("`{}` is `{}`'s, carried here as its catalog: it runs where `{}` is held", operation, name_, name_));
 }
 
 }  // namespace mlibs::agent

@@ -4,6 +4,7 @@ namespace mlibs::control::gen {
     std::string name, type, doc;
     bool optional = false;
     std::string space;
+    std::vector<std::string> values;
   };
   struct Operation {
     std::string name, effect, summary, result, cost = "instant", undo;
@@ -14,12 +15,17 @@ namespace mlibs::control::gen {
     std::vector<OpParameter> parameters;
     std::vector<std::string> examples;
     std::vector<std::string> keywords;
-    std::vector<std::pair<std::string, std::string>> then;
+    std::vector<std::pair<std::string, std::string>> next;
     int line = 0;
   };
   struct Task {
-    std::string name, summary;
+    std::string name, summary, doc;
     std::vector<std::string> steps;
+    int line = 0;
+  };
+  struct Rule {
+    std::string name, summary, why, check, bad, good;
+    std::vector<std::string> applies;
     int line = 0;
   };
   struct Tier {
@@ -35,6 +41,8 @@ namespace mlibs::control::gen {
     std::vector<Operation> operations;
     std::vector<Tier> tiers;
     std::vector<Task> tasks;
+    std::vector<Rule> rules;
+    std::vector<std::string> refers;
   };
   [[nodiscard]] std::expected<Catalog, std::vector<std::string>> read_catalog(std::string_view text, std::string_view file);
   [[nodiscard]] std::expected<Catalog, std::vector<std::string>> read_catalog_file(const std::filesystem::path& file);

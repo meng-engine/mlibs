@@ -58,9 +58,9 @@ void Answer::record(std::string_view kind, std::string_view members) {
             text_ = parsed->root()["text"].text().value_or("");
         }
     }
-    // A success says what follows it — whoever writes the result (a subject that speaks records writes its own).
-    if (kind == "result" && !then_.empty() && (members.contains("\"exitCode\":0,") || members.ends_with("\"exitCode\":0")) && !members.contains("\"then\":"))
-        line += std::format(",\"then\":{}", then_);
+    // A success says what to send next — whoever writes the result (a subject that speaks records writes its own).
+    if (kind == "result" && !next_.empty() && (members.contains("\"exitCode\":0,") || members.ends_with("\"exitCode\":0")) && !members.contains("\"next\":"))
+        line += std::format(",\"next\":{}", next_);
     line += '}';
     reply_(line);
     if (kind == "result") {
@@ -74,7 +74,7 @@ void Answer::notice(std::string_view text) { record("notice", std::format("\"tex
 void Answer::error(std::string_view code, std::string_view text, std::string_view next, std::string_view way) {
     if (next.empty()) next = otherwise_;
     std::string members = std::format("\"code\":{},\"text\":{}", json_text(code), json_text(text));
-    if (!way.empty()) members += std::format(",\"way\":{}", json_text(way));
+    if (!way.empty()) members += std::format(",\"hint\":{}", json_text(way));  // the way out in words: openas's `hint` (§6.1)
     if (!next.empty()) members += std::format(",\"next\":{}", next);
     record("error", members);
 }
