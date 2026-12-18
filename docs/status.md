@@ -1,0 +1,27 @@
+# mlibs' labels and platforms
+
+The labels are each package's `maturity` in its manifest; [packages.md](packages.md) has one row a package. Quality and API stability are two axes (D-189).
+
+## Labels, with their evidence
+
+| Capability | Label | Packages | Evidence |
+|---|---|---|---|
+| The agent kernel: endpoints, sessions, subjects, history; openas policy | stable | `mlibs.agent`, `mlibs.control` | [session_test](../modules/base/agent/tests/session_test.cpp), [the contract's suite](../modules/base/agent/cts) |
+| Data: JSON with pointers, xdef snapshots, TypeScript evaluated to data | stable; the xdef command-line tool is preview | `mlibs.json`, `mlibs.xdef`, `mlibs.ts`, `mlibs.xdef.tool` | [json_test](../modules/base/json/tests/json_test.cpp), [xdef_test](../modules/base/xdef/tests/xdef_test.cpp) |
+| Mathematics, geometry, memory, hashing, logs and traces, stepping | stable | `mlibs.math`, `mlibs.geom`, `mlibs.memory`, `mlibs.utils`, `mlibs.simulation`, `mlibs.pipeline` | [math_test](../modules/base/math/tests/math_test.cpp), [simulation_test](../modules/base/simulation/tests/simulation_test.cpp) |
+| The generic solver core | preview | `mlibs.dynamics` | [modules/base/dynamics](../modules/base/dynamics) |
+| The device interface and shaders | stable | `mlibs.rhi`, `mlibs.shader` | [rhi_test](../modules/gfx/rhi/tests/rhi_test.cpp), [the device suite](../modules/gfx/rhi/cts) |
+| Text, layout, Markdown, locales | stable | `mlibs.text`, `mlibs.layout`, `mlibs.markdown`, `mlibs.i18n` | [text_test](../modules/content/text/tests/text_test.cpp), [layout_test](../modules/content/layout/tests/layout_test.cpp), [conformance_test](../modules/content/markdown/tests/conformance_test.cpp) |
+| What a program is made of; delivery as a host sends it | preview | `mlibs.compose`, `mlibs.delivery` | [compose](../modules/base/compose), [delivery](../modules/base/delivery) |
+| Workspaces as projects | preview | `mlibs.project` | [the project model](../modules/base/project) |
+
+## Platforms
+
+Linux x64, macOS arm64, Windows x64 and the Web are first-class; Linux arm64 and Android are second. Each capability's verification state on each platform is recorded in the system's table of platforms. A package that needs a platform's API says so in its manifest (`platforms`).
+
+## Known limitations
+
+Each names the level it is solved at (D-179: foundation, part, specialised, application).
+
+- **Test helpers outside mtest** (foundation): `mlibs.testing` keeps three helpers (kept output directories among them) until mtest has their equivalents, then goes.
+- **Workspaces as projects** (foundation): `mlibs.project` is preview; its model may change in 0.1.x.
