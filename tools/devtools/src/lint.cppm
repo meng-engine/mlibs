@@ -15,8 +15,9 @@ export namespace mlibs::devtools::lint {
 // The rules this module checks, in the order they run.
 [[nodiscard]] std::span<const Rule> rules() noexcept;
 
-// Every rule (or the ones named) over the tree under `root`.
-[[nodiscard]] std::vector<Problem> run(const std::filesystem::path& root, std::span<const std::string> only = {});
+// Every rule (or the ones named) over the tree under `root`; each part's time on `spent` when it is given.
+[[nodiscard]] std::vector<Problem> run(const std::filesystem::path& root, std::span<const std::string> only = {},
+                                       std::vector<Spent>* spent = nullptr);
 
 // The problems of the rules named (all of them when none is): what `run` keeps.
 [[nodiscard]] std::vector<Problem> select(std::vector<Problem> problems, std::span<const std::string> only);
