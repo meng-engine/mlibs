@@ -1,11 +1,11 @@
-// ops-gen — an operation catalog to its generated code and listings (mlibs.control.gen): the C++ partition
+// ops-gen — an operation catalog to its generated code and listings (mlibs.ops): the C++ partition
 // (<dir>/<partition>.cppm, catalog.cppm by default) and the listings (<dir>/<product>.ops.json, .ops.md), in
 // the directory the catalog names beside it unless --out says otherwise.
 import std;
 import mcpplibs.cmdline;
 import mcpplibs.cmdline.agent_skills;
 import mcpplibs.os;
-import mlibs.control.gen;
+import mlibs.ops;
 
 namespace {
 
@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
     if (const auto answered = app.answer_flags(*parsed)) return *answered;
     const auto file = mcpplibs::os::fs::from_utf8(parsed->positional(0));
     const bool check = parsed->is_flag_set("check");
-    auto catalog = mlibs::control::gen::read_catalog_file(file);
+    auto catalog = mlibs::ops::read_catalog_file(file);
     if (!catalog) {
         for (const auto& problem : catalog.error()) std::println(std::cerr, "{}", problem);
         return 1;
@@ -41,9 +41,9 @@ int main(int argc, char** argv) {
     const auto dir = parsed->value("out") ? mcpplibs::os::fs::from_utf8(*parsed->value("out")) : file.parent_path() / mcpplibs::os::fs::from_utf8(catalog->generated);
     std::vector<std::pair<std::filesystem::path, std::string>> outputs;
     const auto name = mcpplibs::os::fs::utf8(file.filename());
-    if (!catalog->module.empty()) outputs.emplace_back(dir / mcpplibs::os::fs::from_utf8(catalog->partition + ".cppm"), mlibs::control::gen::emit_catalog_cpp(*catalog, name));
-    outputs.emplace_back(dir / mcpplibs::os::fs::from_utf8(catalog->product + ".ops.json"), mlibs::control::gen::emit_catalog_json(*catalog));
-    outputs.emplace_back(dir / mcpplibs::os::fs::from_utf8(catalog->product + ".ops.md"), mlibs::control::gen::emit_catalog_markdown(*catalog));
+    if (!catalog->module.empty()) outputs.emplace_back(dir / mcpplibs::os::fs::from_utf8(catalog->partition + ".cppm"), mlibs::ops::emit_catalog_cpp(*catalog, name));
+    outputs.emplace_back(dir / mcpplibs::os::fs::from_utf8(catalog->product + ".ops.json"), mlibs::ops::emit_catalog_json(*catalog));
+    outputs.emplace_back(dir / mcpplibs::os::fs::from_utf8(catalog->product + ".ops.md"), mlibs::ops::emit_catalog_markdown(*catalog));
     std::size_t stale = 0, written = 0;
     for (const auto& [path, text] : outputs) {
         if (read(path) == text) continue;

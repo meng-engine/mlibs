@@ -2,10 +2,7 @@
 
 [workspace]
 members = [
-    "modules/base/control",
-    "modules/base/control/gen",
-    "modules/base/agent",
-    "modules/base/agent/cts",
+    "modules/base/ops",
     "modules/base/build",
     "modules/base/compose",
     "modules/base/cts",

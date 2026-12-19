@@ -1,5 +1,5 @@
-== mlibs.control.gen
-namespace mlibs::control::gen {
+== mlibs.ops
+namespace mlibs::ops {
   struct OpParameter {
     std::string name, type, doc;
     bool optional = false;

@@ -1,14 +1,14 @@
-// mlibs.control.gen: a position's form, a catalog's tasks and examples, and a malformed catalog line by line. That
+// mlibs.ops: a position's form, a catalog's tasks and examples, and a malformed catalog line by line. That
 // every catalog of a repository reads clean and its committed outputs are current is the lint's `ops` rule, run in
 // each repository over its own catalogs.
 import std;
 import mcpplibs.mtest;
-import mlibs.control.gen;
+import mlibs.ops;
 
 using namespace mcpplibs::mtest;
-namespace gen = mlibs::control::gen;
+namespace gen = mlibs::ops;
 
-UTest cases{"mlibs.control.gen", [] {
+UTest cases{"mlibs.ops", [] {
     "a position says the form it is written in: in the listing as x-space, an unknown form refused"_test = [] {
         const auto text = [](std::string_view space) {
             return std::format(R"({{"$format": "ops@2", "ops": {{
@@ -55,12 +55,12 @@ UTest cases{"mlibs.control.gen", [] {
         const std::string table = gen::emit_catalog_cpp(*catalog, "x.ops.xdef.json");
         for (const std::string_view wanted : {"inline constexpr std::array<std::string_view, 1> examples_x_look{{", "\"{\\\"op\\\":\\\"x.look\\\",\\\"at\\\":[1,2]}\",",
                                               "false, examples_x_move, ", "inline constexpr std::array<std::string_view, 3> steps_look_then_move{{",
-                                              "inline constexpr std::array<mlibs::control::Task, 1> guide_tasks{{",
+                                              "inline constexpr std::array<meng::agent::control::Task, 1> guide_tasks{{",
                                               "{\"look-then-move\", \"Look at a place, move, look again\", steps_look_then_move, \"The place is where it was left.\"},",
-                                              "inline constexpr mlibs::control::Guide guide{\"A thing to look at and move.\", guide_tasks};"})
+                                              "inline constexpr meng::agent::control::Guide guide{\"A thing to look at and move.\", guide_tasks};"})
             expect(table.contains(wanted)) << wanted << "\n" << table;
         expect(table.contains("examples_x_rest, \"sleep idle\"},")) << "words an intent may use for it: what find reads";
-        expect(table.contains("inline constexpr std::array<mlibs::control::Way, 1> next_x_move{{") && table.contains("examples_x_move, \"\", next_x_move},")) << table;
+        expect(table.contains("inline constexpr std::array<meng::agent::control::Way, 1> next_x_move{{") && table.contains("examples_x_move, \"\", next_x_move},")) << table;
         const std::string listing = gen::emit_catalog_json(*catalog);
         expect(listing.contains(R"("next": [{"why": "see where it is", "request": {"op":"x.look","at":[0,0]}}],)")) << listing;
         expect(listing.contains(R"("keywords": ["sleep", "idle"],)"));
@@ -108,8 +108,8 @@ UTest cases{"mlibs.control.gen", [] {
         expect(catalog->rules[0].bad == R"({"op":"x.draw","format":"gif"})") << "a refused example as it is sent, its word unchecked";
         const std::string table = gen::emit_catalog_cpp(*catalog, "x.ops.xdef.json");
         for (const std::string_view wanted : {"{\"format\", \"string\", \"\", false, \"png svg\"},", "inline constexpr std::array<std::string_view, 2> applies_ids_named{{",
-                                              "inline constexpr std::array<mlibs::control::Rule, 2> guide_rules{{",
-                                              "inline constexpr mlibs::control::Guide guide{\"A picture.\", guide_tasks, guide_rules};"})
+                                              "inline constexpr std::array<meng::agent::control::Rule, 2> guide_rules{{",
+                                              "inline constexpr meng::agent::control::Guide guide{\"A picture.\", guide_tasks, guide_rules};"})
             expect(table.contains(wanted)) << wanted << "\n" << table;
         const std::string listing = gen::emit_catalog_json(*catalog);
         expect(listing.contains(R"("format": {"type": "string", "enum": ["png", "svg"]})")) << "a set is the schema's enum: what MCP gives\n" << listing;

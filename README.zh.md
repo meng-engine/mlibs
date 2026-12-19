@@ -11,7 +11,6 @@ Domain-free libraries, pure abstract interfaces and the general toolchain under 
 | 特性 | 标注 | 证据 |
 |---|---|---|
 | 各平台位相同的数学：fdlibm 的初等函数与 splitmix64，不用融合乘加与 fast-math，位在一段扫描上固定 | 稳定 | [math_test](modules/base/math/tests/math_test.cpp) |
-| 每个引擎之下的 Agent 内核：一个命名的本地端点、在所有者的安全点上服务的会话、任何 Agent 都能找到并查询的主体，以及对任何主体的历史与认领；八个原生性质是任何主体都能运行的用例 | 稳定 | [session_test](modules/base/agent/tests/session_test.cpp)、[契约的套件](modules/base/agent/cts) |
 | 不装工具的 TypeScript：类型被抹成其下的 JavaScript（行列保留），声明的数据每次求值成同一份 JSON，沙箱里没有时钟、没有随机 | 稳定 | [data_test](modules/base/ts/tests/data_test.cpp)、[strip_test](modules/base/ts/tests/strip_test.cpp) |
 | Markdown：CommonMark 652 个中的 652 个、md4c 其余套件 156 个中的 156 个，与 md4c 逐字节相同；把文档写回 Markdown 再解析得到同一份 HTML（808 个中的 807 个） | 稳定 | [conformance_test](modules/content/markdown/tests/conformance_test.cpp) |
 | “不支持”永远不算通过的一致性套件：用例带稳定的编号与级别，对一个主体声明 | 稳定 | [cts_test](modules/base/cts/tests/cts_test.cpp) |
@@ -36,15 +35,15 @@ const double wave = math::det::sin(0.5);             // the same bits on every p
 
 ## Agent 面
 
-`mlibs.agent` 是每个主体的端点所用的内核，`mlibs.agent.cts` 是各主体的包运行的套件。mlibs 自己没有主体。`mlibs-devtools` 是没有操作目录的命令行：退出码说明有没有规则被破坏（`lint`）或有没有新的失败（`ci`），`ci --json` 是结构化的。契约：[modules/base/agent/CONTRACT.md](modules/base/agent/CONTRACT.md)。
+Agent 内核属于 [magent](https://github.com/meng-engine/magent)（`meng.agent`）。mlibs 自己没有主体。`mlibs-devtools` 是没有操作目录的命令行：退出码说明有没有规则被破坏（`lint`）或有没有新的失败（`ci`），`ci --json` 是结构化的。
 
 ## 包
 
-二十七个库，按组列出；每包一行并带标注的表在 [docs/packages.md](docs/packages.md)。
+二十六个库，按组列出；每包一行并带标注的表在 [docs/packages.md](docs/packages.md)。
 
 | 组 | 包 |
 |---|---|
-| 基础（[modules/base](modules/base)） | [agent](modules/base/agent)、[control](modules/base/control)、[cts](modules/base/cts)、[compose](modules/base/compose)、[json](modules/base/json)、[ts](modules/base/ts)、[xdef](modules/base/xdef)、[project](modules/base/project)、[build](modules/base/build)、[delivery](modules/base/delivery)、[math](modules/base/math)、[geom](modules/base/geom)、[memory](modules/base/memory)、[pipeline](modules/base/pipeline)、[simulation](modules/base/simulation)、[dynamics](modules/base/dynamics)、[image](modules/base/image)、[unicode](modules/base/unicode)、[utils](modules/base/utils) |
+| 基础（[modules/base](modules/base)） | [cts](modules/base/cts)、[compose](modules/base/compose)、[json](modules/base/json)、[ops](modules/base/ops)、[ts](modules/base/ts)、[xdef](modules/base/xdef)、[project](modules/base/project)、[build](modules/base/build)、[delivery](modules/base/delivery)、[math](modules/base/math)、[geom](modules/base/geom)、[memory](modules/base/memory)、[pipeline](modules/base/pipeline)、[simulation](modules/base/simulation)、[dynamics](modules/base/dynamics)、[image](modules/base/image)、[unicode](modules/base/unicode)、[utils](modules/base/utils) |
 | 设备（[modules/gfx](modules/gfx)） | [rhi](modules/gfx/rhi)（设备接口与它的套件）、[shader](modules/gfx/shader)（Slang 到设备着色器） |
 | 内容（[modules/content](modules/content)） | [text](modules/content/text)、[layout](modules/content/layout)、[markdown](modules/content/markdown)、[i18n](modules/content/i18n) |
 | 工具 | [devtools](tools/devtools)（`mlibs-devtools`，各仓库共用的工具）、[features](tests/features) |

@@ -1,20 +1,20 @@
-// mlibs.control.gen — a product's operation catalog (`<product>.ops.xdef.ts`,
+// mlibs.ops — a product's operation catalog (`<product>.ops.xdef.ts`,
 // convergence plan §10.3; read as its JSON) to its generated code and listings:
 //
 //   - (when the catalog names a module) a C++ partition `<module>:catalog` holding `catalog`, an
 //   array of
-//     mlibs::control::CatalogEntry (names, openas effects, parameters, result,
+//     meng::agent::control::CatalogEntry (names, openas effects, parameters, result,
 //     cost, undo, cancellation), which the product's control adapter uses;
 //   - `<product>.ops.json`: the operations as tools (name, description, a JSON
 //     schema of the parameters), what CLI and MCP bindings list;
 //   - `<product>.ops.md`: the reference a person reads.
 //
 // Every problem is reported with its line, before anything is written.
-export module mlibs.control.gen;
+export module mlibs.ops;
 
 import std;
 
-export namespace mlibs::control::gen {
+export namespace mlibs::ops {
 
 struct OpParameter {
     std::string name, type, doc;
@@ -89,4 +89,4 @@ struct Catalog {
 [[nodiscard]] std::string emit_catalog_json(const Catalog& catalog);
 [[nodiscard]] std::string emit_catalog_markdown(const Catalog& catalog);
 
-}  // namespace mlibs::control::gen
+}  // namespace mlibs::ops

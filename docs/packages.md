@@ -6,10 +6,7 @@ One row a package, with its label (`maturity` in its manifest). The group direct
 
 | Package | Label | What it is |
 |---|---|---|
-| [mlibs.agent](../modules/base/agent) | stable | The agent kernel: a named local endpoint, sessions served at the owner's safe point, subjects, history, claims, replays and facts, for any subject |
-| [mlibs.agent.cts](../modules/base/agent/cts) | stable | The agent contract's suite: the eight native properties for any subject |
-| [mlibs.control](../modules/base/control) | stable | openas policy, trusted sessions and invocation authority |
-| [mlibs.control.gen](../modules/base/control/gen) | stable | An operation catalog to its C++ table, its tools' listing and its reference |
+| [mlibs.ops](../modules/base/ops) | stable | An operation catalog to its C++ table, its tools' listing and its reference |
 | [mlibs.cts](../modules/base/cts) | stable | Conformance suites on mtest: cases with levels against a subject, passed, failed or unsupported |
 | [mlibs.compose](../modules/base/compose) | preview | Slots, providers and compositions: what a program installs at its root, and for what it leaves out, why and the way out |
 | [mlibs.json](../modules/base/json) | stable | JSON documents with their places: nodes with pointers, problems at line and column, did-you-mean |

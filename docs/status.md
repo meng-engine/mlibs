@@ -6,7 +6,7 @@ The labels are each package's `maturity` in its manifest; [packages.md](packages
 
 | Capability | Label | Packages | Evidence |
 |---|---|---|---|
-| The agent kernel: endpoints, sessions, subjects, history; openas policy | stable | `mlibs.agent`, `mlibs.control` | [session_test](../modules/base/agent/tests/session_test.cpp), [the contract's suite](../modules/base/agent/cts) |
+| The agent kernel: endpoints, sessions, subjects, history; openas policy | stable | `meng.agent`, `meng.agent.control` | [session_test](https://github.com/meng-engine/magent/blob/main/tests/session_test.cpp), [the contract's suite](https://github.com/meng-engine/magent/blob/main/modules/cts) |
 | Data: JSON with pointers, xdef snapshots, TypeScript evaluated to data | stable; the xdef command-line tool is preview | `mlibs.json`, `mlibs.xdef`, `mlibs.ts`, `mlibs.xdef.tool` | [json_test](../modules/base/json/tests/json_test.cpp), [xdef_test](../modules/base/xdef/tests/xdef_test.cpp) |
 | Mathematics, geometry, memory, hashing, logs and traces, stepping | stable | `mlibs.math`, `mlibs.geom`, `mlibs.memory`, `mlibs.utils`, `mlibs.simulation`, `mlibs.pipeline` | [math_test](../modules/base/math/tests/math_test.cpp), [simulation_test](../modules/base/simulation/tests/simulation_test.cpp) |
 | The generic solver core | preview | `mlibs.dynamics` | [modules/base/dynamics](../modules/base/dynamics) |
