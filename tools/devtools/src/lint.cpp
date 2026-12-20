@@ -42,13 +42,14 @@ constexpr Rule all_rules[]{
     {"macros", "no #define in our sources (spec/include/openmui.h is the one exception)"},
     {"headers", "no header files but openmui.h; #include only in native/ units"},
     {"platform", "no operating-system header, environment or process access: through mcpplibs.os"},
-    {"thirdparty", "a wrapped C library (mcpplibs.mwrap.*) only in a native/ unit (D-83)"},
+    {"thirdparty", "a wrapped C library (mcpplibs.mwrap.*) only in a native/ unit (D-83); no third-party header, no compat.* in a manifest, one wrap a library (D-355)"},
     {"legacy-import", "no removed forwarder, Lua or Python binding, omui:: alias of another owner, or the engine's old name (D-106, D-138, D-234)"},
     {"testing", "mlibs.testing only in test programs (tests/)"},
     {"cmdline", "a program's command line declared with mcpplibs.cmdline, never scanned by hand (D-56)"},
     {"naming", "no bare `mui`: the owner's name (openmui, omui, a product, mlibs, meng); the system's own files keep theirs"},
     {"exceptions", "no throw / try in runtime and module sources; a native/ unit may catch a library's"},
     {"paths", "no path::string() / generic_string() outside tests: utf8() / generic_utf8()"},
+    {"split", "no path climbs from a file out of its repository, but into a repository beside it, and none names a place its repository's export moves: each is exported alone"},
     {"determinism", "deterministic members call no libm transcendental"},
     {"owner", "each capability has one owner (tools/lint/capabilities.owners.xdef.json)"},
     {"toml", "every manifest is TOML (a child dependency's key beside its parent is quoted)"},
@@ -359,8 +360,31 @@ struct Patterns {
         R"(\bstd::(exp|exp2|expm1|log|log2|log10|log1p|pow|sin|cos|tan|asin|acos|atan|atan2|sinh|cosh|tanh|cbrt|hypot|lerp)\s*\()"};
 };
 
+// Whether a header may be included (in a native/ unit, the headers rule says): the standard library's (C++'s names
+// have no suffix, C's are the standard's), the compiler's intrinsics and a platform's SDK — never a third-party
+// library's, which is a module (D-355). openmui.h is the repository's own.
+bool own_or_platform_header(std::string_view header) {
+    static constexpr std::array<std::string_view, 24> c_standard{
+        "assert.h", "complex.h", "ctype.h", "errno.h", "fenv.h", "float.h", "inttypes.h", "iso646.h", "limits.h", "locale.h", "math.h", "setjmp.h",
+        "signal.h", "stdalign.h", "stdarg.h", "stdbool.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "string.h", "time.h", "uchar.h", "wchar.h"};
+    static constexpr std::array<std::string_view, 18> intrinsics{
+        "immintrin.h", "x86intrin.h", "xmmintrin.h", "emmintrin.h", "pmmintrin.h", "tmmintrin.h", "smmintrin.h", "nmmintrin.h", "wmmintrin.h",
+        "avxintrin.h", "intrin.h", "cpuid.h", "arm_neon.h", "arm_acle.h", "arm_sve.h", "wasm_simd128.h", "sys/auxv.h", "x86gprintrin.h"};
+    static constexpr std::array<std::string_view, 16> platform_prefixes{
+        "android/", "emscripten/", "sys/", "mach/", "linux/", "CoreFoundation/", "CoreGraphics/", "Cocoa/", "AppKit/", "UIKit/", "Foundation/",
+        "objc/", "Metal/", "QuartzCore/", "IOKit/", "ApplicationServices/"};
+    static constexpr std::array<std::string_view, 14> platform_headers{
+        "jni.h", "emscripten.h", "windows.h", "winsock2.h", "winsock.h", "ws2tcpip.h", "shellapi.h", "shlobj.h", "dwmapi.h", "unistd.h", "pthread.h",
+        "dlfcn.h", "fcntl.h", "poll.h"};
+    if (header == "openmui.h") return true;
+    if (!header.contains('.') && !header.contains('/')) return true;  // <string>, <cstdio>
+    if (std::ranges::contains(c_standard, header) || std::ranges::contains(intrinsics, header) || std::ranges::contains(platform_headers, header)) return true;
+    return std::ranges::any_of(platform_prefixes, [&](std::string_view prefix) { return header.starts_with(prefix); });
+}
+
 void check_source(std::string_view rel, std::string_view text, const Patterns& re, std::span<const Capability> owners,
-                  std::span<const std::string> deterministic, bool systems_own, std::vector<Problem>& problems) {
+                  std::span<const std::string> deterministic, bool systems_own, std::span<const std::string> repositories,
+                  std::vector<Problem>& problems) {
     const std::string code = strip_comments(text);
     const auto lines = lines_of(code);
     const auto raw = lines_of(text);
@@ -388,6 +412,14 @@ void check_source(std::string_view rel, std::string_view text, const Patterns& r
             if (match_start(stripped, re.os_header)) add("platform", at(no), "an operating-system header; use mcpplibs.os");
             if (match_start(stripped, re.include) && !in_native && !is_the_header)
                 add("headers", at(no), "#include outside a native/ unit; import a module instead");
+            // A competitor's program (tests/bench/competitors) is that framework's own code, as it is written.
+            if (match_start(stripped, re.include) && !is_the_header && !rel.starts_with("tests/bench/competitors/")) {
+                const auto open = stripped.find_first_of("<\"");
+                const auto close = open == std::string_view::npos ? open : stripped.find_first_of(">\"", open + 1);
+                if (close != std::string_view::npos && !own_or_platform_header(stripped.substr(open + 1, close - open - 1)))
+                    add("thirdparty", at(no), std::format("#include <{}>: a third-party library only as a module (import its wrap, D-355)",
+                                                          stripped.substr(open + 1, close - open - 1)));
+            }
         }
         if ((line.contains("getenv") || line.contains("system") || line.contains("_Exit")) && search(line, re.environment))
             add("platform", at(no), "environment and process access go through mcpplibs.os (env, process)");
@@ -433,6 +465,39 @@ void check_source(std::string_view rel, std::string_view text, const Patterns& r
                 "RunOptions::declare) (D-56)");
         if (!systems_own && (line.contains("mui") || line.contains("MUI_")) && search(line, re.bare_mui))
             add("naming", at(no), "bare `mui`; use the owner: openmui (spec), omui (UI), a named product, mlibs or meng");
+    }
+
+    // A path a file builds from its own place and climbs out of its repository: exported alone (CI's split lanes, each
+    // repository a workspace of its own) it is not there. A project is a repository (modules/projects/<name>), as are
+    // showcase/, site/ and examples/. What a test reads is its repository's, a repository's beside it (the repositories
+    // below sit beside each other, `lower`: one level up, then a project's name), or what a package installs beside the
+    // program (FontCollection::default_file); `REPO-OK:` and why on the line where another climb is meant.
+    const std::size_t repository_parts = rel.starts_with("modules/projects/") ? 3
+                                         : (rel.starts_with("showcase/") || rel.starts_with("site/") || rel.starts_with("examples/")) ? 1
+                                                                                                                                      : 0;
+    if (repository_parts && parts.size() > repository_parts) {
+        const std::size_t depth = parts.size() - repository_parts - 1;  // the file's directory below its repository's root
+        for (std::size_t index = 0; index < lines.size(); ++index) {
+            const std::string_view line = lines[index];
+            if (!line.contains("parent_path()")) continue;
+            const bool from_file = line.contains("__FILE__") || line.contains("file_name()");
+            if (!from_file && !line.contains("here()")) continue;
+            std::size_t climbs = 0;
+            for (std::size_t at = line.find(".parent_path()"); at != std::string_view::npos; at = line.find(".parent_path()", at + 1)) ++climbs;
+            if (from_file && climbs > 0) --climbs;  // the first takes the file to its directory
+            // Up to the repositories' directory and into one of them: the same place in the tree and exported alone.
+            const std::string_view written = index < raw.size() ? raw[index] : line;  // its literals as written
+            const std::size_t after = written.rfind(".parent_path()");
+            const std::size_t open = after == std::string_view::npos ? after : written.find('"', after);
+            const std::size_t close = open == std::string_view::npos ? open : written.find('"', open + 1);
+            const bool beside = repository_parts == 3 && climbs == depth + 1 && close != std::string_view::npos &&
+                                std::ranges::contains(repositories, written.substr(open + 1, close - open - 1));
+            if (climbs > depth && !beside && !(index < raw.size() && raw[index].contains("REPO-OK:")))
+                add("split", at(index + 1),
+                    std::format("a path climbs {} directories from this file's, {} above its repository ({}): exported alone it is not there; read "
+                                "the repository's own files or what a package installs (FontCollection::default_file)",
+                                climbs, climbs - depth, rel.substr(0, rel.find('/', repository_parts == 3 ? std::string_view("modules/projects/").size() : 0))));
+        }
     }
 
     const std::string_view top = parts.empty() ? std::string_view{} : parts.front();
@@ -503,6 +568,11 @@ std::vector<Problem> check_sources(const fs::path& root, std::span<const Capabil
                                    const std::function<bool(std::string_view)>& systems_own) {
     static const Patterns patterns;
     const auto files = source_files(root);
+    // The projects, each a repository of its own: what a path may climb into beside its own.
+    std::vector<std::string> repositories;
+    std::error_code missing;
+    for (const auto& entry : fs::directory_iterator(root / "modules" / "projects", missing))
+        if (entry.is_directory()) repositories.push_back(utf8_of(entry.path().filename()));
     // The files are independent: shared out among the machine's threads, each its own list, joined in the files' order.
     const std::size_t workers = std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 32);
     std::vector<std::vector<Problem>> found(files.size());
@@ -514,7 +584,7 @@ std::vector<Problem> check_sources(const fs::path& root, std::span<const Capabil
                 for (std::size_t index = next++; index < files.size(); index = next++) {
                     const auto& rel = files[index];
                     const auto text = read_text(root / path_of(rel));
-                    if (text) check_source(rel, *text, patterns, owners, deterministic, systems_own(rel), found[index]);
+                    if (text) check_source(rel, *text, patterns, owners, deterministic, systems_own(rel), repositories, found[index]);
                 }
             });
     }
@@ -648,6 +718,7 @@ std::vector<Problem> run_with(const fs::path& root, std::span<const std::string>
         checked("repositories", check_repos(workspace));
         checked("layout", check_layout(workspace));
         checked("licences", check_licences(workspace));
+        checked("wraps", check_wraps(workspace));
         checked("platforms", check_platforms(workspace));
         checked("pins", check_pins(workspace));
         checked("closures", check_closures(workspace, closures));
@@ -844,6 +915,23 @@ int self_test(const fs::path& repository, const fs::path& scratch, std::ostream&
         {"naming", "modules/ui/core/src/a.cpp", "namespace mui { }\n"},
         {"exceptions", "modules/base/hanim/core/src/e.cpp", "void f() { throw 1; }\n"},
         {"paths", "modules/ui/core/src/p.cpp", "std::string f(const std::filesystem::path& p) { return p.string(); }\n"},
+        // a test that reads a file of the tree above its repository (gone when the repository is exported alone)
+        {"split", "modules/projects/x/modules/y/tests/f_test.cpp",
+         "const auto file = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path().parent_path().parent_path() / \"content\";\n"},
+        // a test that builds a place of its own repository which the export moves (the package to modules/, tools/ at the root)
+        {.rule = "split",
+         .path = "modules/projects/moved/tools/t/tests/t_test.cpp",
+         .text = "const auto file = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path().parent_path() / \"src\" / \"x.cpp\";\n",
+         .also_unexpected = {"readme"},
+         .files = {{"system.repos.xdef.ts", "import { defineRepos } from \"mlibs/devtools\";\nexport default defineRepos({ shared: [], external: { spec: \"https://example.org/spec\" }, "
+                    "repos: [{ name: \"system\", paths: { \"system.repos.xdef.ts\": \"system.repos.xdef.ts\" } }, { name: \"low\", paths: { \"\": \"\" } }, "
+                    "{ name: \"moved\", paths: { \"modules/projects/moved\": \"modules\", \"modules/projects/moved/tools\": \"tools\", "
+                    "\"modules/projects/moved/moved.project.xdef.ts\": \"moved.project.xdef.ts\" } }] });\n"},
+                   {"low.project.xdef.ts", "import { defineProject } from \"mlibs/define\";\nexport default defineProject({ name: \"low\", tier: \"foundation\", "
+                    "layer: 0, repository: \"https://example.org/low\", dependsOn: [\"spec\"] });\n"},
+                   {"modules/projects/moved/moved.project.xdef.ts", "import { defineProject } from \"mlibs/define\";\nexport default defineProject({ name: \"moved\", "
+                    "tier: \"foundation\", layer: 1, repository: \"https://example.org/moved\", dependsOn: [\"low\"] });\n"},
+                   {"modules/projects/moved/src/x.cpp", "module x;\n"}}},
         // a member its repository's identity calls deterministic (`lint.deterministic`)
         {.rule = "determinism", .path = "modules/base/math/src/d.cpp", .text = "double f(double x) { return std::sin(x); }\n",
          .files = {{"modules/base/math/math.project.xdef.ts", "import { defineProject } from \"mlibs/define\";\nexport default defineProject({ name: \"math\", "
@@ -858,10 +946,18 @@ int self_test(const fs::path& repository, const fs::path& scratch, std::ostream&
         {"legacy-import", "modules/ui/core/src/t.cpp", "module x;\nimport xtools;\n"},
         {"legacy-import", "modules/ui/core/src/d.cpp", "module x;\nimport omui.designer;\n"},
         {"thirdparty", "modules/base/hanim/core/src/w.cpp", "module x;\nimport mcpplibs.mwrap.md4c;\n"},
+        // D-355: a third-party header, even in a native/ unit; a member naming compat.*, by a dependency and by a feature's
+        // forward; one library through two wraps
+        {"thirdparty", "modules/ui/core/src/native/h.cpp", "module;\n#include <taskflow/taskflow.hpp>\nmodule x;\n"},
+        {.rule = "thirdparty", .dependencies = {{"modules/ui/core", "[dependencies]\ncompat.harfbuzz = \"14.3.0\"\n"}}, .also_unexpected = {"licenses"}},
+        {.rule = "thirdparty", .dependencies = {{"modules/ui/core", "[features]\nlean = { forward = [\"compat.sdl3/no-hidapi\"] }\n"}}},
+        {.rule = "thirdparty", .dependencies = {{"modules/ui/core", "[dependencies]\nmcpplibs.mwrap.harfbuzz = \"14.3.0\"\n"},
+                                                {"modules/gfx/hanim", "[dependencies]\nmcpplibs.mwrap = { version = \"2026.12.20.1\", features = [\"harfbuzz-math\"] }\n"}},
+         .also_unexpected = {"licenses"}},
         // the manifests'
         {"toml", "modules/ui/core/mcpp.toml", "[package]\nnamespace = \"omui\"\nname = \"core\"\n[dependencies]\na.b = \"1\"\na.b.c = \"2\"\n"},
         {"members", "modules/stray/mcpp.toml", "[package]\nname = \"stray\"\nversion = \"0.1.0\"\n"},
-        {.rule = "manifest", .dependencies = {{"modules/ui/core", "[dependencies.compat]\nsdl3 = \"3.4.18\"\n"}}},
+        {.rule = "manifest", .dependencies = {{"modules/ui/core", "[dependencies.compat]\nsdl3 = \"3.4.18\"\n"}}, .also_unexpected = {"thirdparty"}},
         // a member that inherits what the root's table does not name (and an entry of it no member inherits)
         {.rule = "manifest", .dependencies = {{"modules/ui/core", "[dependencies]\nns.os.workspace = true\n"}},
          .root_prefix = "[workspace.dependencies]\nns.kernel = \"1.0.0\"\n"},

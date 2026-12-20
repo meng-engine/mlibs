@@ -18,6 +18,7 @@ using FaceId = std::uint32_t;
 
 // The shaper a collection reads its faces with, and a font as it made it (:shaper).
 struct Shaper;
+class ShaperFace;
 class ShaperFont;
 
 // A face at a weight and slant, interned by its collection: what shaping and
@@ -82,6 +83,11 @@ struct DefaultFont {
 };
 inline constexpr std::array<DefaultFont, 5> default_fonts{{
     {"Inter.ttf", ""}, {"NotoSansSC.ttf", "han"}, {"NotoSansArabic.ttf", "arabic"}, {"TwemojiMozilla.ttf", "emoji"}, {"JetBrainsMono.ttf", "mono"},
+}};
+// The packs outside the fallback chain: a program that takes one names its file (formulas: Latin Modern Math), found
+// as the chain's are (`FontCollection::default_file`).
+inline constexpr std::array<DefaultFont, 1> pack_fonts{{
+    {"latinmodern-math.otf", "math"},
 }};
 
 class FontCollection {
@@ -179,6 +185,8 @@ public:
     [[nodiscard]] const Shaper* shaper() const noexcept;
     // A font as its shaper made it, for that shaper's own units (null: a reference this collection never made).
     [[nodiscard]] const ShaperFont* shaper_font(FontRef font) const noexcept;
+    // A face as its shaper read it (its MATH table, its glyphs' boxes); null: an id this collection does not have.
+    [[nodiscard]] const ShaperFace* shaper_face(FaceId face) const noexcept;
 
 private:
     struct Impl;

@@ -167,6 +167,8 @@ Size Engine::layout(NodeId node, const Request& request) {
     auto percentage = [](Length v) { return v.unit == Length::Unit::percent; };
     if (!percentage(s.width) && !percentage(s.min_width) && !percentage(s.max_width)) key.parent_width.reset();
     if (!percentage(s.height) && !percentage(s.min_height) && !percentage(s.max_height)) key.parent_height.reset();
+    // A leaf measures its content alike within an intrinsic measurement and outside it: one entry for both.
+    if (n.children.empty() || n.measure) key.intrinsic_width = false;
     // Served from cache: the same effective constraints as a previous request.
     if (request.perform) {
         if (n.performed && n.performed->request.same_constraints(key)) {
@@ -178,6 +180,11 @@ Size Engine::layout(NodeId node, const Request& request) {
             if (n.cache[i].request.same_constraints(key)) {
                 ++stats_.cache_hits;
                 return n.cache[i].size;
+            }
+        for (const Node::Entry& kept : n.more)
+            if (kept.request.same_constraints(key)) {
+                ++stats_.cache_hits;
+                return kept.size;
             }
         if (n.performed && n.performed->request.same_constraints(key)) {
             ++stats_.cache_hits;
@@ -224,10 +231,16 @@ Size Engine::layout(NodeId node, const Request& request) {
     Node::Entry entry{key, size, m.baseline};
     if (request.perform) {
         m.performed = entry;
+    } else if (m.cache_count < Node::cache_slots) {
+        m.cache[m.cache_count++] = entry;
+    } else if (m.more.size() < Node::cache_most - Node::cache_slots) {
+        m.more.push_back(entry);
     } else {
-        m.cache[m.cache_next] = entry;
-        m.cache_next = static_cast<std::uint8_t>((m.cache_next + 1) % Node::cache_slots);
-        if (m.cache_count < Node::cache_slots) ++m.cache_count;
+        // All taken: the oldest of all replaced in turn.
+        const std::size_t at = m.cache_next;
+        if (at < Node::cache_slots) m.cache[at] = entry;
+        else m.more[at - Node::cache_slots] = entry;
+        m.cache_next = static_cast<std::uint8_t>((at + 1) % Node::cache_most);
     }
     return size;
 }

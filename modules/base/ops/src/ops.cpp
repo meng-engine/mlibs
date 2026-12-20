@@ -4,12 +4,14 @@ module mlibs.ops;
 import std;
 import mlibs.json;
 import mlibs.xdef.tool;
+import mlibs.ts;
 import mlibs.apart;
 
 namespace mlibs::ops {
 namespace {
+// openas's four: what leaves the machine (a network, a publication, another process) is `external`.
 constexpr std::array effects{std::string_view("read"), std::string_view("reversible"),
-                             std::string_view("irreversible")};
+                             std::string_view("irreversible"), std::string_view("external")};
 constexpr std::array costs{std::string_view("instant"), std::string_view("frame"),
                            std::string_view("bounded"), std::string_view("heavy")};
 constexpr std::array scalar_types{std::string_view("bool"),   std::string_view("integer"),
@@ -120,7 +122,7 @@ std::expected<Catalog, std::vector<std::string>> read_root(const mlibs::json::Do
         problems.push_back(std::format("{}:{}: {}", file, line, std::move(message)));
     };
     Catalog catalog;
-    if (const auto wrong = mlibs::xdef::format_problem(doc.root()["$format"].text(), "ops", 2)) problem(1, *wrong);  // a reader's first check (D-209)
+    if (const auto wrong = mlibs::xdef::format_problem(doc.root()["$format"].text(), "ops", catalog_version)) problem(1, *wrong);  // a reader's first check (D-209)
     const Node head = doc.root()["ops"];
     if (!head.is_object())
         problem(1, "no `ops` object: { \"ops\": { product, module, namespace, doc, operations, tiers } }, as defineOps evaluates");
@@ -162,8 +164,8 @@ std::expected<Catalog, std::vector<std::string>> read_root(const mlibs::json::Do
             else if (!names.insert(operation.name).second)
                 problem(line, std::format("`{}` is in the catalog twice", operation.name));
             if (std::ranges::find(effects, std::string_view(operation.effect)) == effects.end())
-                problem(line, std::format("`{}`: effect `{}` is not read, reversible or "
-                                          "irreversible (openas)",
+                problem(line, std::format("`{}`: effect `{}` is not read, reversible, "
+                                          "irreversible or external (openas)",
                                           operation.name, operation.effect));
             if (std::ranges::find(costs, std::string_view(operation.cost)) == costs.end())
                 problem(line, std::format("`{}`: cost `{}` is not instant, frame, bounded or heavy",
@@ -435,7 +437,15 @@ std::expected<Catalog, std::vector<std::string>> read_catalog_file(const std::fi
     for (const char8_t unit : file.filename().generic_u8string()) name += static_cast<char>(unit);
     if (const auto parsed = mlibs::xdef::parse_name(name); parsed && parsed->extension == "ts") {
         const auto workspace = mlibs::xdef::workspace_of(file);
-        if (!workspace) return std::unexpected(std::vector<std::string>{std::format("{}: in no workspace (a mcpp.toml with [workspace]): its kinds' registry is unknown", name)});
+        if (!workspace) {
+            // In no workspace: the one define function a catalog takes, from "mlibs/define".
+            constexpr std::array<mlibs::ts::DefinedKind, 1> kinds{mlibs::ts::DefinedKind{"ops", catalog_version}};
+            const auto data = mlibs::ts::evaluate(file, {.modules = {{"mlibs/define", mlibs::ts::define_module(kinds)}}});
+            if (!data) return std::unexpected(std::vector<std::string>{std::format("{}: {}", name, data.error().message)});
+            if (data->kind != "ops")
+                return std::unexpected(std::vector<std::string>{std::format("{}: its default export is a `{}`, not defineOps(…) from \"mlibs/define\"", name, data->kind)});
+            return read_catalog(data->snapshot(), name);
+        }
         auto registry = mlibs::xdef::Registry::read(*workspace);
         if (!registry) return std::unexpected(std::vector<std::string>{registry.error()});
         auto text = mlibs::xdef::snapshot(file, *registry);
