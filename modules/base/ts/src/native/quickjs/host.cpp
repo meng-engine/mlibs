@@ -65,6 +65,9 @@ struct Host::Impl {
         std::shared_ptr<Impl> self;  // the host may be destroyed by what its script does: the state outlives the call
         explicit Inside(std::shared_ptr<Impl> impl) : self(std::move(impl)) {
             if (self->active++ == 0) {
+                // What a call may use is counted from where it is called: how deep the caller stands, and on which thread, is
+                // not the script's. (Without this the engine counts from where it was made.)
+                JS_UpdateStackTop(self->runtime);
                 self->timed_out = false;
                 self->deadline = std::chrono::steady_clock::now() + self->limits.time;
             }
@@ -118,13 +121,20 @@ struct Host::Impl {
         return places;
     }
 
+    // Whether more than half of the memory it may use is taken (what does not fit may be as large as all there is).
+    [[nodiscard]] bool near_full() const {
+        JSMemoryUsage usage{};
+        JS_ComputeMemoryUsage(runtime, &usage);
+        return usage.malloc_limit > 0 && usage.malloc_size > usage.malloc_limit / 2;
+    }
+
     // What was thrown (freed here).
     ScriptError thrown(JSValue value) const {
         ScriptError out;
         out.out_of_time = timed_out;
         out.message = timed_out ? std::string("it ran out of its time (a loop that does not end?)") : text_of(value);
-        // An error whose text cannot be made has no room to be made in.
-        if (out.message.empty() && !JS_IsString(value)) out.message = "it ran out of its memory";
+        // An error whose text cannot be made has no room to be made in; one that could not be made itself is null.
+        if ((out.message.empty() && !JS_IsString(value)) || (JS_IsNull(value) && near_full())) out.message = "it ran out of its memory";
         JSValue stack = JS_GetPropertyStr(context, value, "stack");
         if (!timed_out && JS_IsString(stack)) out.stack = text_of(stack);
         JS_FreeValue(context, stack);
