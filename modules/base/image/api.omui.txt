@@ -22,8 +22,9 @@ namespace mlibs::image {
   [[nodiscard]] View view(const Image& img) noexcept;
   void premultiply(Image& img);
   void unpremultiply(Image& img);
+  [[nodiscard]] Image reduced(const View& pixels, int longest);
   struct PngOptions {
-    bool sixteen_bit = false;
+    bool fast = false;
   };
   [[nodiscard]] std::expected<std::vector<std::uint8_t>, std::string> encode_png(const View& pixels, PngOptions options = {…});
   [[nodiscard]] std::expected<Image, std::string> decode_png(std::span<const std::uint8_t> bytes);
@@ -64,6 +65,8 @@ namespace mlibs::image {
   };
   [[nodiscard]] std::expected<Animation, std::string> decode_animated_webp(std::span<const std::uint8_t> bytes);
   [[nodiscard]] std::expected<Animation, std::string> load_animated_webp(const std::filesystem::path& file);
+  [[nodiscard]] std::expected<Animation, std::string> decode_apng(std::span<const std::uint8_t> bytes);
+  [[nodiscard]] std::expected<Animation, std::string> load_apng(const std::filesystem::path& file);
   struct JpegOptions {
     int quality = 90;
     bool full_colour = false;
@@ -133,6 +136,27 @@ namespace mlibs::image {
     std::uint8_t alpha = 128;
   };
   [[nodiscard]] Image normal_map(const Image& img, NormalOptions options = {…});
+}
+== mlibs.image.gif
+export import mlibs.image;
+namespace mlibs::image {
+  struct Palette {
+    std::vector<std::array<std::uint8_t, 3>> colours;
+    bool transparent = false;
+    [[nodiscard]] std::size_t nearest(std::array<std::uint8_t, 3> rgb) const noexcept;
+    friend bool operator==(const Palette&, const Palette&);
+  };
+  struct GifOptions {
+    std::uint16_t delay_num = 1, delay_den = 12;
+    std::uint32_t loops = 0;
+    std::uint8_t opaque = 128;
+    std::size_t colours = 256;
+  };
+  [[nodiscard]] std::expected<Palette, std::string> gif_palette(std::span<const View> frames, GifOptions options = {…});
+  [[nodiscard]] std::expected<std::vector<std::uint8_t>, std::string> encode_gif(std::span<const View> frames, GifOptions options = {…});
+  [[nodiscard]] std::expected<void, std::string> save_gif(const std::filesystem::path& file, std::span<const View> frames, GifOptions options = {…});
+  [[nodiscard]] std::expected<Animation, std::string> decode_gif(std::span<const std::uint8_t> bytes);
+  [[nodiscard]] std::expected<Animation, std::string> load_gif(const std::filesystem::path& file);
 }
 == mlibs.image.ktx2
 namespace mlibs::image {

@@ -2,10 +2,12 @@
 module mlibs.ops;
 
 import std;
+import mcpplibs.os;
 import mlibs.json;
 import mlibs.xdef.tool;
 import mlibs.ts;
 import mlibs.apart;
+import mlibs.quote;
 
 namespace mlibs::ops {
 namespace {
@@ -35,19 +37,6 @@ bool type_name(std::string_view type) {
     return std::ranges::all_of(type, [](char c) { return (c >= 'a' && c <= 'z') || c == '-'; });
 }
 std::string cpp_string(std::string_view text) {
-    std::string out = "\"";
-    for (const char c : text) {
-        if (c == '"' || c == '\\')
-            out += '\\';
-        if (c == '\n') {
-            out += "\\n";
-            continue;
-        }
-        out += c;
-    }
-    return out + "\"";
-}
-std::string json_string(std::string_view text) {
     std::string out = "\"";
     for (const char c : text) {
         if (c == '"' || c == '\\')
@@ -97,12 +86,12 @@ std::string schema_type(std::string_view type, std::string_view doc, const std::
         schema += "\"type\": " + kind;
     if (!values.empty()) {
         schema += ", \"enum\": [";
-        for (std::size_t index = 0; index < values.size(); ++index) schema += std::format("{}{}", index ? ", " : "", json_string(values[index]));
+        for (std::size_t index = 0; index < values.size(); ++index) schema += std::format("{}{}", index ? ", " : "", mlibs::quote::json(values[index]));
         schema += "]";
     }
     if (!description.empty())
         schema += std::format("{}\"description\": {}", kind.empty() ? "" : ", ",
-                              json_string(description));
+                              mlibs::quote::json(description));
     return schema + "}";
 }
 }  // namespace
@@ -158,6 +147,7 @@ std::expected<Catalog, std::vector<std::string>> read_root(const mlibs::json::Do
             operation.delegated = flag_or(entry["delegated"]);
             operation.undoable = flag_or(entry["undoable"]);
             operation.terminal = flag_or(entry["terminal"]);
+            operation.places = flag_or(entry["places"]);
             if (!dotted_name(operation.name))
                 problem(line, std::format("`{}` is not a dotted lowercase name (domain.verb)",
                                           operation.name));
@@ -176,6 +166,8 @@ std::expected<Catalog, std::vector<std::string>> read_root(const mlibs::json::Do
                 problem(line, std::format("`{}` runs what it names: its effect is the most that "
                                           "can be (not read)",
                                           operation.name));
+            if (operation.places && operation.effect == "read")
+                problem(line, std::format("`{}` reads: it writes no places", operation.name));
             if (operation.undoable && operation.effect != "reversible")
                 problem(line, std::format("`{}`: only a reversible operation is in the history "
                                           "(undoable)",
@@ -224,7 +216,7 @@ std::expected<Catalog, std::vector<std::string>> read_root(const mlibs::json::Do
     // A request as it is sent: the operation, then the arguments as written. Each argument is one of the
     // operation's parameters, and none it needs is left out — so what the catalog shows is accepted as shown.
     const auto request_of = [&](const Operation& operation, const Node& arguments, std::string_view where) {
-        std::string line = std::format("{{\"op\":{}", json_string(operation.name));
+        std::string line = std::format("{{\"op\":{}", mlibs::quote::json(operation.name));
         for (const auto& [key, value] : arguments.members()) {
             if (key == "op") continue;
             const auto named = std::ranges::find(operation.parameters, key, &OpParameter::name);
@@ -232,7 +224,7 @@ std::expected<Catalog, std::vector<std::string>> read_root(const mlibs::json::Do
                 problem(at(value), std::format("{}: `{}` has no parameter `{}`", where, operation.name, key));
             else if (!named->values.empty() && !std::ranges::contains(named->values, text_or(value)))
                 problem(at(value), std::format("{}: `{}`: `{}` is {}, none of its set", where, operation.name, key, value.dump()));
-            line += std::format(",{}:{}", json_string(key), value.dump());
+            line += std::format(",{}:{}", mlibs::quote::json(key), value.dump());
         }
         for (const OpParameter& parameter : operation.parameters)
             if (!parameter.optional && !arguments[parameter.name])
@@ -266,9 +258,9 @@ std::expected<Catalog, std::vector<std::string>> read_root(const mlibs::json::Do
     const auto request_elsewhere = [&](std::string_view name, const Node& arguments) {
         const std::string whole(name);
         if (!std::ranges::contains(catalog.refers, whole)) catalog.refers.push_back(whole);
-        std::string line = std::format("{{\"op\":{}", json_string(name.substr(name.find('/') + 1)));
+        std::string line = std::format("{{\"op\":{}", mlibs::quote::json(name.substr(name.find('/') + 1)));
         for (const auto& [key, value] : arguments.members())
-            if (key != "op") line += std::format(",{}:{}", json_string(key), value.dump());
+            if (key != "op") line += std::format(",{}:{}", mlibs::quote::json(key), value.dump());
         return line + "}";
     };
     {
@@ -361,9 +353,9 @@ std::expected<Catalog, std::vector<std::string>> read_root(const mlibs::json::Do
             }
             if (elsewhere(name)) *kept = request_elsewhere(name, example);
             else if (std::string_view(field) == "bad" && names.contains(name)) {
-                std::string sent = std::format("{{\"op\":{}", json_string(name));
+                std::string sent = std::format("{{\"op\":{}", mlibs::quote::json(name));
                 for (const auto& [key, value] : example.members())
-                    if (key != "op") sent += std::format(",{}:{}", json_string(key), value.dump());
+                    if (key != "op") sent += std::format(",{}:{}", mlibs::quote::json(key), value.dump());
                 *kept = sent + "}";
             } else if (const auto operation = std::ranges::find_if(catalog.operations, [&](const Operation& listed) { return listed.name == name; }); operation != catalog.operations.end())
                 *kept = request_of(*operation, example, std::format("rule `{}`", rule.name));
@@ -377,7 +369,7 @@ std::expected<Catalog, std::vector<std::string>> read_root(const mlibs::json::Do
     // An operation that shows no request of its own shows the first step of a task that is one: written once.
     for (Operation& operation : catalog.operations) {
         if (!operation.examples.empty()) continue;
-        const std::string begins = std::format("{{\"op\":{}", json_string(operation.name));
+        const std::string begins = std::format("{{\"op\":{}", mlibs::quote::json(operation.name));
         for (const Task& task : catalog.tasks) {
             const auto step = std::ranges::find_if(task.steps, [&](const std::string& line) { return line.starts_with(begins + ",") || line == begins + "}"; });
             if (step == task.steps.end()) continue;
@@ -433,8 +425,7 @@ std::expected<Catalog, std::vector<std::string>> read_catalog(std::string_view t
 }
 
 std::expected<Catalog, std::vector<std::string>> read_catalog_file(const std::filesystem::path& file) {
-    std::string name;  // UTF-8, never through the code page
-    for (const char8_t unit : file.filename().generic_u8string()) name += static_cast<char>(unit);
+    const std::string name = mcpplibs::os::fs::utf8(file.filename());  // never through the code page
     if (const auto parsed = mlibs::xdef::parse_name(name); parsed && parsed->extension == "ts") {
         const auto workspace = mlibs::xdef::workspace_of(file);
         if (!workspace) {
@@ -454,18 +445,32 @@ std::expected<Catalog, std::vector<std::string>> read_catalog_file(const std::fi
         if (!doc) return std::unexpected(std::vector<std::string>{doc.error().text()});
         return read_root(*doc, name);
     }
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return std::unexpected(std::vector<std::string>{std::format("{}: cannot be read", name)});
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    return read_catalog(text, name);  // its JSON snapshot
+    const auto text = mcpplibs::os::fs::read(file);
+    if (!text) return std::unexpected(std::vector<std::string>{std::format("{}: cannot be read", name)});
+    return read_catalog(*text, name);  // its JSON snapshot
 }
 
+// The mark before `length` bytes of data carried apart (mlibs.apart), as C++ literals, and how long it is.
+std::string mark_literal(std::size_t length) {
+    std::string out = "\"";
+    for (const char character : mlibs::apart::mark(mlibs::apart::data_kind, length))
+        out += character == '\0' ? std::string("\\0\" \"") : std::string(1, character);
+    return out + "\"";
+}
+std::size_t marked(std::size_t length) { return mlibs::apart::mark(mlibs::apart::data_kind, length).size(); }
+
 std::string emit_catalog_cpp(const Catalog& catalog, std::string_view source) {
-    std::string out = std::format("// Generated by ops-gen from {} — do not edit.\n"
-                                  "// {}'s operation catalog (convergence plan §10.3).\n"
-                                  "export module {}:{};\n\nimport std;\nimport "
-                                  "meng.agent.control;\n\nexport namespace {} {{\n\n",
-                                  source, catalog.product, catalog.module, catalog.partition, catalog.ns);
+    // The prose a program reads only when an agent asks for it (what a parameter or a task is, a rule's reasons): one
+    // block of `words` the catalog's views point into, carried apart from a page's program (mlibs.apart's `data`); its
+    // readers bring it back first (mlibs::apart::bring_data).
+    std::string words;
+    const auto word = [&](std::string_view text) -> std::string {
+        if (text.empty()) return "\"\"";
+        const std::size_t at = words.size();
+        words += text;
+        return std::format("std::string_view{{carried::words + {}, {}}}", at, text.size());
+    };
+    std::string out;  // the catalog's namespace, after the header and its words
     for (const auto& operation : catalog.operations) {
         if (operation.parameters.empty())
             continue;
@@ -474,7 +479,7 @@ std::string emit_catalog_cpp(const Catalog& catalog, std::string_view source) {
                    operation.parameters.size(), identifier(operation.name));
         for (const auto& parameter : operation.parameters)
             out += std::format("    {{{}, {}, {}, {}{}}},\n", cpp_string(parameter.name),
-                               cpp_string(parameter.type), cpp_string(parameter.doc),
+                               cpp_string(parameter.type), word(parameter.doc),
                                parameter.optional ? "true" : "false",
                                parameter.values.empty() ? std::string() : ", " + cpp_string(joined(parameter.values)));
         out += "}};\n";
@@ -510,8 +515,10 @@ std::string emit_catalog_cpp(const Catalog& catalog, std::string_view source) {
                         operation.undoable ? "true" : "false",
                         operation.delegated ? "true" : "false",
                         operation.examples.empty() ? std::string("{}") : "examples_" + identifier(operation.name),
-                        // The trailing members only as far as one is given: keywords, next, terminal.
-                        operation.terminal ? std::format(", {}, {}, true", cpp_string(joined(operation.keywords)), operation.next.empty() ? std::string("{}") : "next_" + identifier(operation.name))
+                        // The trailing members only as far as one is given: keywords, next, terminal, places.
+                        operation.places ? std::format(", {}, {}, {}, true", cpp_string(joined(operation.keywords)), operation.next.empty() ? std::string("{}") : "next_" + identifier(operation.name),
+                                                       operation.terminal ? "true" : "false")
+                        : operation.terminal ? std::format(", {}, {}, true", cpp_string(joined(operation.keywords)), operation.next.empty() ? std::string("{}") : "next_" + identifier(operation.name))
                         : operation.next.empty() ? (operation.keywords.empty() ? std::string() : ", " + cpp_string(joined(operation.keywords)))
                                                  : std::format(", {}, next_{}", cpp_string(joined(operation.keywords)), identifier(operation.name)));
     out += "}};\n";
@@ -526,7 +533,7 @@ std::string emit_catalog_cpp(const Catalog& catalog, std::string_view source) {
         out += std::format("\ninline constexpr std::array<meng::agent::control::Task, {}> guide_tasks{{{{\n", catalog.tasks.size());
         for (const auto& task : catalog.tasks)
             out += std::format("    {{{}, {}, steps_{}{}}},\n", cpp_string(task.name), cpp_string(task.summary), identifier(task.name),
-                               task.doc.empty() ? std::string() : ", " + cpp_string(task.doc));
+                               task.doc.empty() ? std::string() : ", " + word(task.doc));
         out += "}};";
     }
     // The rules that hold, each with what it applies to.
@@ -537,9 +544,11 @@ std::string emit_catalog_cpp(const Catalog& catalog, std::string_view source) {
     }
     if (!catalog.rules.empty()) {
         out += std::format("\ninline constexpr std::array<meng::agent::control::Rule, {}> guide_rules{{{{\n", catalog.rules.size());
-        for (const auto& rule : catalog.rules)
-            out += std::format("    {{{}, {}, {}, applies_{}, {}, {}, {}}},\n", cpp_string(rule.name), cpp_string(rule.summary), cpp_string(rule.why), identifier(rule.name),
-                               cpp_string(rule.check), cpp_string(rule.bad), cpp_string(rule.good));
+        for (const auto& rule : catalog.rules) {
+            // In turn: the order of a call's arguments is the compiler's, and the words' order is the file's.
+            const std::string why = word(rule.why), check = word(rule.check), bad = word(rule.bad), good = word(rule.good);
+            out += std::format("    {{{}, {}, {}, applies_{}, {}, {}, {}}},\n", cpp_string(rule.name), cpp_string(rule.summary), why, identifier(rule.name), check, bad, good);
+        }
         out += "}};";
     }
     out += std::format("\ninline constexpr meng::agent::control::Guide guide{{{}, {}{}}};\n", cpp_string(catalog.doc), catalog.tasks.empty() ? "{}" : "guide_tasks",
@@ -548,22 +557,27 @@ std::string emit_catalog_cpp(const Catalog& catalog, std::string_view source) {
     // file — after its mark (mlibs.apart's kind `data`): data a program reads, which a page's packer carries apart and
     // the page gives back when it is first read; every reader asks for it through mlibs::apart::present().
     const std::string listing = emit_catalog_json(catalog);
-    const std::string mark = mlibs::apart::mark(mlibs::apart::data_kind, listing.size());
-    std::string mark_literal = "\"";
-    for (const char character : mark) mark_literal += character == '\0' ? std::string("\\0\" \"") : std::string(1, character);
-    mark_literal += "\"";
     out += std::format("}}  // namespace {0}\n\n// The listing ({1}.ops.json), as written beside this file, after its mark (mlibs.apart: data a page\n"
                        "// carries apart until it is first read — a reader asks for it through mlibs::apart::present).\n"
                        "namespace {0}::carried {{\ninline constexpr char listing[] = {2} R\"listing({3})listing\";\n}}  // namespace {0}::carried\n\n"
                        "export namespace {0} {{\ninline constexpr std::string_view listing{{carried::listing + {4}, {5}}};\n}}  // namespace {0}\n",
-                       catalog.ns, catalog.product, mark_literal, listing, mark.size(), listing.size());
-    return out;
+                       catalog.ns, catalog.product, mark_literal(listing.size()), listing, marked(listing.size()), listing.size());
+    std::string head = std::format("// Generated by ops-gen from {} — do not edit.\n"
+                                   "// {}'s operation catalog (convergence plan §10.3).\n"
+                                   "export module {}:{};\n\nimport std;\nimport meng.agent.control;\n\n",
+                                   source, catalog.product, catalog.module, catalog.partition);
+    if (!words.empty())
+        head += std::format("// The catalog's prose, after its mark (mlibs.apart): what an agent asks for, not read as the program starts.\n"
+                            "namespace {0}::carried {{\ninline constexpr char words_block[] = {1} R\"words({2})words\";\n"
+                            "inline constexpr const char* words = words_block + {3};\n}}  // namespace {0}::carried\n\n",
+                            catalog.ns, mark_literal(words.size()), words, marked(words.size()));
+    return head + std::format("export namespace {} {{\n\n", catalog.ns) + out;
 }
 
 std::string emit_catalog_json(const Catalog& catalog) {
     std::string out = std::format("{{\n  \"kind\": \"omui.ops\",\n  \"version\": 2,\n  "
                                   "\"product\": {},\n  \"doc\": {},\n  \"tools\": [\n",
-                                  json_string(catalog.product), json_string(catalog.doc));
+                                  mlibs::quote::json(catalog.product), mlibs::quote::json(catalog.doc));
     for (std::size_t index = 0; index < catalog.operations.size(); ++index) {
         const auto& operation = catalog.operations[index];
         std::string properties, required;
@@ -571,19 +585,19 @@ std::string emit_catalog_json(const Catalog& catalog) {
             std::string schema = schema_type(parameter.type, parameter.doc, parameter.values);
             // A position says the form it is written in (`x-space`): an agent reads it from the listing.
             if (!parameter.space.empty() && schema.ends_with('}'))
-                schema.insert(schema.size() - 1, std::format("{}\"x-space\": {}", schema.size() > 2 ? ", " : "", json_string(parameter.space)));
+                schema.insert(schema.size() - 1, std::format("{}\"x-space\": {}", schema.size() > 2 ? ", " : "", mlibs::quote::json(parameter.space)));
             properties += std::format("{}{}: {}", properties.empty() ? "" : ", ",
-                                      json_string(parameter.name), schema);
+                                      mlibs::quote::json(parameter.name), schema);
             if (!parameter.optional)
                 required +=
-                    std::format("{}{}", required.empty() ? "" : ", ", json_string(parameter.name));
+                    std::format("{}{}", required.empty() ? "" : ", ", mlibs::quote::json(parameter.name));
         }
         // Requests of it, as they are sent.
         std::string examples;
         if (!operation.next.empty()) {
             std::string follows;
             for (const auto& [why, request] : operation.next)
-                follows += std::format("{}{{\"why\": {}, \"request\": {}}}", follows.empty() ? "" : ", ", json_string(why), request);
+                follows += std::format("{}{{\"why\": {}, \"request\": {}}}", follows.empty() ? "" : ", ", mlibs::quote::json(why), request);
             examples += std::format("\n     \"next\": [{}],", follows);
         }
         std::string shown;
@@ -594,29 +608,29 @@ std::string emit_catalog_json(const Catalog& catalog) {
         if (!operation.keywords.empty()) {
             std::string words;
             for (const auto& word : operation.keywords)
-                words += std::format("{}{}", words.empty() ? "" : ", ", json_string(word));
+                words += std::format("{}{}", words.empty() ? "" : ", ", mlibs::quote::json(word));
             examples += std::format("\n     \"keywords\": [{}],", words);
         }
         out += std::format("    {{\"name\": {}, \"description\": {}, \"effect\": {}, \"person\": "
                            "{}, \"delegated\": {}, \"cost\": {}, \"undo\": {}, "
                            "\"undoable\": {}, \"cancellable\": {}, \"result\": {},{}{}\n     \"inputSchema\": {{\"type\": \"object\", "
                            "\"properties\": {{{}}}, \"required\": [{}]}}}}{}\n",
-                           json_string(operation.name), json_string(operation.summary),
-                           json_string(operation.effect), operation.person ? "true" : "false",
-                           operation.delegated ? "true" : "false", json_string(operation.cost), json_string(operation.undo),
-                           operation.undoable ? "true" : "false", operation.cancellable ? "true" : "false", json_string(operation.result),
-                           operation.terminal ? " \"terminal\": true," : "", examples, properties, required, index + 1 < catalog.operations.size() ? "," : "");
+                           mlibs::quote::json(operation.name), mlibs::quote::json(operation.summary),
+                           mlibs::quote::json(operation.effect), operation.person ? "true" : "false",
+                           operation.delegated ? "true" : "false", mlibs::quote::json(operation.cost), mlibs::quote::json(operation.undo),
+                           operation.undoable ? "true" : "false", operation.cancellable ? "true" : "false", mlibs::quote::json(operation.result),
+                           std::string(operation.terminal ? " \"terminal\": true," : "") + (operation.places ? " \"places\": true," : ""), examples, properties, required, index + 1 < catalog.operations.size() ? "," : "");
     }
     out += "  ],\n  \"tiers\": [";
     for (std::size_t index = 0; index < catalog.tiers.size(); ++index) {
         const auto& tier = catalog.tiers[index];
         std::string operations;
         for (const auto& name : tier.operations)
-            operations += std::format("{}{}", operations.empty() ? "" : ", ", json_string(name));
+            operations += std::format("{}{}", operations.empty() ? "" : ", ", mlibs::quote::json(name));
         out += std::format("{}\n    {{\"name\": {}, \"view\": {}, \"reaction_ms\": {}, "
                            "\"actions_per_second\": {}, \"doc\": {}, \"operations\": [{}]}}",
-                           index ? "," : "", json_string(tier.name), json_string(tier.view),
-                           tier.reaction_ms, tier.actions_per_second, json_string(tier.doc),
+                           index ? "," : "", mlibs::quote::json(tier.name), mlibs::quote::json(tier.view),
+                           tier.reaction_ms, tier.actions_per_second, mlibs::quote::json(tier.doc),
                            operations);
     }
     out += catalog.tiers.empty() ? "]" : "\n  ]";
@@ -628,8 +642,8 @@ std::string emit_catalog_json(const Catalog& catalog) {
             std::string steps;
             for (const auto& step : task.steps)
                 steps += std::format("{}\n      {}", steps.empty() ? "" : ",", step);
-            out += std::format("{}\n    {{\"name\": {}, \"summary\": {},{} \"steps\": [{}\n    ]}}", index ? "," : "", json_string(task.name),
-                               json_string(task.summary), task.doc.empty() ? std::string() : std::format(" \"doc\": {},", json_string(task.doc)), steps);
+            out += std::format("{}\n    {{\"name\": {}, \"summary\": {},{} \"steps\": [{}\n    ]}}", index ? "," : "", mlibs::quote::json(task.name),
+                               mlibs::quote::json(task.summary), task.doc.empty() ? std::string() : std::format(" \"doc\": {},", mlibs::quote::json(task.doc)), steps);
         }
         out += "\n  ]";
     }
@@ -639,9 +653,9 @@ std::string emit_catalog_json(const Catalog& catalog) {
         for (std::size_t index = 0; index < catalog.rules.size(); ++index) {
             const auto& rule = catalog.rules[index];
             std::string applies;
-            for (const auto& name : rule.applies) applies += std::format("{}{}", applies.empty() ? "" : ", ", json_string(name));
-            out += std::format("{}\n    {{\"name\": {}, \"summary\": {}, \"why\": {}, \"applies\": [{}], \"check\": {}{}{}}}", index ? "," : "", json_string(rule.name),
-                               json_string(rule.summary), json_string(rule.why), applies, json_string(rule.check),
+            for (const auto& name : rule.applies) applies += std::format("{}{}", applies.empty() ? "" : ", ", mlibs::quote::json(name));
+            out += std::format("{}\n    {{\"name\": {}, \"summary\": {}, \"why\": {}, \"applies\": [{}], \"check\": {}{}{}}}", index ? "," : "", mlibs::quote::json(rule.name),
+                               mlibs::quote::json(rule.summary), mlibs::quote::json(rule.why), applies, mlibs::quote::json(rule.check),
                                rule.bad.empty() ? std::string() : ", \"bad\": " + rule.bad, rule.good.empty() ? std::string() : ", \"good\": " + rule.good);
         }
         out += "\n  ]";
@@ -649,7 +663,7 @@ std::string emit_catalog_json(const Catalog& catalog) {
     // What it names of other catalogs, by whole name.
     if (!catalog.refers.empty()) {
         out += ",\n  \"refers\": [";
-        for (std::size_t index = 0; index < catalog.refers.size(); ++index) out += std::format("{}{}", index ? ", " : "", json_string(catalog.refers[index]));
+        for (std::size_t index = 0; index < catalog.refers.size(); ++index) out += std::format("{}{}", index ? ", " : "", mlibs::quote::json(catalog.refers[index]));
         out += "]";
     }
     return out + "\n}\n";
@@ -713,6 +727,170 @@ std::string emit_catalog_markdown(const Catalog& catalog) {
                             operations);
         }
     }
+    return out;
+}
+
+namespace {
+
+// The path of an operation's method: its name after the product's (`hanim.player.seek` → player, seek), each part a
+// JavaScript name (`-` and other marks to `_`, a leading digit behind `_`).
+std::vector<std::string> method_path(const Catalog& catalog, std::string_view name) {
+    std::string_view rest = name;
+    if (rest.starts_with(catalog.product) && rest.size() > catalog.product.size() && rest[catalog.product.size()] == '.')
+        rest.remove_prefix(catalog.product.size() + 1);
+    std::vector<std::string> parts;
+    for (const auto part : std::views::split(rest, '.')) {
+        std::string word;
+        for (const char c : std::string_view(part.begin(), part.end()))
+            word += (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$') ? c : '_';
+        if (word.empty() || std::isdigit(static_cast<unsigned char>(word.front()))) word.insert(word.begin(), '_');
+        parts.push_back(std::move(word));
+    }
+    return parts;
+}
+
+// A tree of methods: a node is a method (an operation's index) or a namespace of further nodes, in the catalog's order.
+struct method_tree {
+    std::vector<std::pair<std::string, method_tree>> children;
+    std::optional<std::size_t> operation;
+    method_tree& at(const std::string& key) {
+        for (auto& [name, child] : children)
+            if (name == key) return child;
+        children.emplace_back(key, method_tree{});
+        return children.back().second;
+    }
+};
+
+method_tree tree_of(const Catalog& catalog) {
+    method_tree root;
+    for (std::size_t index = 0; index < catalog.operations.size(); ++index) {
+        method_tree* node = &root;
+        for (const auto& part : method_path(catalog, catalog.operations[index].name)) node = &node->at(part);
+        node->operation = index;
+    }
+    return root;
+}
+
+std::string ts_type(const OpParameter& parameter) {
+    if (!parameter.values.empty()) {
+        std::string words;
+        for (const auto& word : parameter.values) words += std::format("{}{}", words.empty() ? "" : " | ", mlibs::quote::json(word));
+        return words;
+    }
+    if (parameter.type == "bool") return "boolean";
+    if (parameter.type == "integer" || parameter.type == "number" || parameter.type == "seconds") return "number";
+    if (parameter.type == "json") return "unknown";
+    return "string";
+}
+
+// A comment's text, kept from closing the comment it is in.
+std::string comment(std::string_view text) {
+    std::string out(text);
+    for (std::size_t at = out.find("*/"); at != std::string::npos; at = out.find("*/", at + 2)) out.replace(at, 2, "*\\/");
+    return out;
+}
+
+void emit_js_node(const Catalog& catalog, const method_tree& node, std::string& out, int depth) {
+    const std::string pad(static_cast<std::size_t>(depth) * 2, ' ');
+    for (std::size_t index = 0; index < node.children.size(); ++index) {
+        const auto& [name, child] = node.children[index];
+        const char* comma = index + 1 < node.children.size() ? "," : "";
+        if (child.operation && child.children.empty()) {
+            const auto& operation = catalog.operations[*child.operation];
+            out += std::format("{}/** {} */\n{}{}: (args = {{}}) => call({}, args){}\n", pad, comment(operation.summary), pad, mlibs::quote::json(name),
+                               mlibs::quote::json(operation.name), comma);
+        } else {
+            out += std::format("{}{}: {{\n", pad, mlibs::quote::json(name));
+            if (child.operation) {
+                // An operation whose name is also a namespace's: the namespace's own call (`ui` beside `ui.capture`).
+                const auto& operation = catalog.operations[*child.operation];
+                out += std::format("{}  /** {} */\n{}  \"$\": (args = {{}}) => call({}, args){}\n", pad, comment(operation.summary), pad,
+                                   mlibs::quote::json(operation.name), child.children.empty() ? "" : ",");
+            }
+            emit_js_node(catalog, child, out, depth + 1);
+            out += std::format("{}}}{}\n", pad, comma);
+        }
+    }
+}
+
+std::string args_type(const Operation& operation) {
+    if (operation.parameters.empty()) return "Record<string, never>";
+    std::string fields;
+    for (const auto& parameter : operation.parameters)
+        fields += std::format("{}{}: {}; ", mlibs::quote::json(parameter.name), parameter.optional ? "?" : "", ts_type(parameter));
+    return std::format("{{ {}}}", fields);
+}
+
+bool all_optional(const Operation& operation) {
+    return std::ranges::all_of(operation.parameters, [](const OpParameter& parameter) { return parameter.optional; });
+}
+
+std::string doc_of(const Operation& operation, const std::string& pad) {
+    std::string out = std::format("{}/**\n{} * {}\n{} *\n{} * Effect: {}{}.{}\n", pad, pad, comment(operation.summary), pad, pad, comment(operation.effect),
+                                  operation.undoable ? ", undoable" : "", operation.result.empty() ? "" : std::format(" Result: {}.", comment(operation.result)));
+    for (const auto& parameter : operation.parameters)
+        out += std::format("{} * @param args.{} {}{}\n", pad, parameter.name, parameter.optional ? "(optional) " : "",
+                           comment(parameter.doc.empty() ? parameter.type : parameter.doc));
+    return out + std::format("{} */\n", pad);
+}
+
+void emit_dts_node(const Catalog& catalog, const method_tree& node, std::string& out, int depth) {
+    const std::string pad(static_cast<std::size_t>(depth) * 2, ' ');
+    for (const auto& [name, child] : node.children) {
+        const auto method = [&](const std::string& key, const Operation& operation, const std::string& at) {
+            out += doc_of(operation, at);
+            out += std::format("{}{}(args{}: {}): Promise<unknown>;\n", at, key, all_optional(operation) ? "?" : "", args_type(operation));
+        };
+        if (child.operation && child.children.empty()) {
+            method(mlibs::quote::json(name), catalog.operations[*child.operation], pad);
+        } else {
+            out += std::format("{}{}: {{\n", pad, mlibs::quote::json(name));
+            if (child.operation) method("\"$\"", catalog.operations[*child.operation], pad + "  ");
+            emit_dts_node(catalog, child, out, depth + 1);
+            out += std::format("{}}};\n", pad);
+        }
+    }
+}
+
+std::string type_name(const Catalog& catalog) {
+    std::string out;
+    bool upper = true;
+    for (const char c : catalog.product) {
+        if (!std::isalnum(static_cast<unsigned char>(c))) { upper = true; continue; }
+        out += upper ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : c;
+        upper = false;
+    }
+    return (out.empty() || std::isdigit(static_cast<unsigned char>(out.front())) ? "Ops" + out : out) + "Ops";
+}
+
+}  // namespace
+
+std::string emit_catalog_js(const Catalog& catalog) {
+    std::string out = std::format("// Generated by ops-gen from the operation catalog of {} (mlibs.ops). Do not edit.\n//\n"
+                                  "// bind(call): a method per operation, each `call(name, args)` --- the page's transport to the program.\n\n",
+                                  catalog.product);
+    out += "export const operations = Object.freeze([\n";
+    for (std::size_t index = 0; index < catalog.operations.size(); ++index)
+        out += std::format("  {}{}\n", mlibs::quote::json(catalog.operations[index].name), index + 1 < catalog.operations.size() ? "," : "");
+    out += "]);\n\nexport function bind(call) {\n  return {\n";
+    emit_js_node(catalog, tree_of(catalog), out, 2);
+    out += "  };\n}\n";
+    return out;
+}
+
+std::string emit_catalog_dts(const Catalog& catalog) {
+    const std::string name = type_name(catalog);
+    std::string out = std::format("// Generated by ops-gen from the operation catalog of {} (mlibs.ops). Do not edit.\n\n", catalog.product);
+    out += "export declare const operations: readonly [";
+    for (std::size_t index = 0; index < catalog.operations.size(); ++index)
+        out += std::format("{}{}", index ? ", " : "", mlibs::quote::json(catalog.operations[index].name));
+    out += "];\n\n";
+    out += std::format("/** {} */\nexport interface {} {{\n", comment(catalog.doc.empty() ? catalog.product : catalog.doc), name);
+    emit_dts_node(catalog, tree_of(catalog), out, 1);
+    out += "}\n\n";
+    out += "/** The page's transport: sends the operation `name` with `args` to the program and resolves with its result. */\n";
+    out += "export type Call = (name: string, args: Record<string, unknown>) => Promise<unknown>;\n\n";
+    out += std::format("export declare function bind(call: Call): {};\n", name);
     return out;
 }
 

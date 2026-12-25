@@ -25,6 +25,12 @@ std::expected<void, std::string> append(Mesh& into, const Mesh& from, const Mat4
     if (!same(into.normals, from.normals) || !same(into.tangents, from.tangents) || !same(into.uvs, from.uvs) || !same(into.second_uvs, from.second_uvs) ||
         !same(into.colours, from.colours) || !same(into.joints, from.joints) || !same(into.weights, from.weights))
         return std::unexpected(std::string("the two meshes carry different kinds of corner data"));
+    if (!fresh && into.targets.size() != from.targets.size())
+        return std::unexpected(mlibs::message::format("{} morph targets and {} (the same number, or none)", into.targets.size(), from.targets.size()));
+    for (std::size_t target = 0; !fresh && target < from.targets.size(); ++target)
+        if (into.targets[target].positions.empty() != from.targets[target].positions.empty() || into.targets[target].normals.empty() != from.targets[target].normals.empty() ||
+            into.targets[target].tangents.empty() != from.targets[target].tangents.empty())
+            return std::unexpected(mlibs::message::format("morph target {} moves different kinds of corner data in the two meshes", target));
     const std::optional<Mat4> back = math::inverse(place);
     if (!back) return std::unexpected(std::string("a place that cannot be undone (no normals for it)"));
     const Mat4 normals = math::transposed(*back);
@@ -40,6 +46,15 @@ std::expected<void, std::string> append(Mesh& into, const Mesh& from, const Mat4
     into.colours.insert(into.colours.end(), from.colours.begin(), from.colours.end());
     into.joints.insert(into.joints.end(), from.joints.begin(), from.joints.end());
     into.weights.insert(into.weights.end(), from.weights.begin(), from.weights.end());
+    // A target's moves turned as what they move (not of length 1: a move is a difference).
+    if (fresh) into.targets.resize(from.targets.size());
+    for (std::size_t target = 0; target < from.targets.size(); ++target) {
+        const MorphTarget& moves = from.targets[target];
+        MorphTarget& kept = into.targets[target];
+        for (const Vec3& move : moves.positions) kept.positions.push_back(math::direction(place, move));
+        for (const Vec3& move : moves.normals) kept.normals.push_back(math::direction(normals, move));
+        for (const Vec3& move : moves.tangents) kept.tangents.push_back(math::direction(place, move));
+    }
     for (const std::uint32_t index : from.indices) into.indices.push_back(first + index);
     return {};
 }
@@ -60,6 +75,15 @@ std::expected<void, std::string> check(const Mesh& mesh) {
         if (!numbers(mesh.positions[index])) return std::unexpected(mlibs::message::format("position {} is not a number", index));
     for (std::size_t index = 0; index < mesh.normals.size(); ++index)
         if (!numbers(mesh.normals[index])) return std::unexpected(mlibs::message::format("normal {} is not a number", index));
+    for (std::size_t target = 0; target < mesh.targets.size(); ++target) {
+        const MorphTarget& moves = mesh.targets[target];
+        for (const auto& [many, kind] : {std::pair{&moves.positions, "positions"}, std::pair{&moves.normals, "normals"}, std::pair{&moves.tangents, "tangents"}}) {
+            if (!many->empty() && many->size() != count)
+                return std::unexpected(mlibs::message::format("morph target {} moves {} {} of {} (one each, or none)", target, many->size(), kind, count));
+            for (std::size_t index = 0; index < many->size(); ++index)
+                if (!numbers((*many)[index])) return std::unexpected(mlibs::message::format("morph target {}'s move of {} {} is not a number", target, kind, index));
+        }
+    }
     return {};
 }
 
@@ -104,26 +128,128 @@ std::expected<ClusteredMesh, std::string> clustered(Mesh mesh, std::span<const s
     return out;
 }
 
-void refit(ClusteredMesh& mesh, std::vector<Vec3>& corners) {
-    for (Cluster& cluster : mesh.clusters) {
-        corners.clear();
-        Vec3 facing{};
-        for (std::uint32_t triangle = 0; triangle < cluster.triangle_count; ++triangle) {
-            const std::size_t at = cluster.first_index + static_cast<std::size_t>(triangle) * 3;
-            const Vec3 one = mesh.mesh.positions[mesh.mesh.indices[at]], two = mesh.mesh.positions[mesh.mesh.indices[at + 1]], three = mesh.mesh.positions[mesh.mesh.indices[at + 2]];
-            corners.push_back(one), corners.push_back(two), corners.push_back(three);
-            facing = facing + math::normalized(math::cross(two - one, three - one));
+std::vector<std::uint32_t> parts_of(const ClusteredMesh& mesh) {
+    std::vector<std::uint32_t> out;
+    for (const Cluster& cluster : mesh.clusters) out.push_back(cluster.part);
+    std::ranges::sort(out);
+    const auto same = std::ranges::unique(out);
+    out.erase(same.begin(), same.end());
+    return out;
+}
+
+namespace {
+
+// A table of numbers by a key, open addressing, no more than half full: the same order of asking, the same table.
+class Table {
+public:
+    static constexpr std::uint64_t none = ~std::uint64_t{0};
+    explicit Table(std::size_t most) : keys_(std::bit_ceil(most * 2 + 2), none), values_(keys_.size()) {}
+    // Where the key is or would be.
+    [[nodiscard]] std::size_t slot(std::uint64_t key) const noexcept {
+        std::size_t at = static_cast<std::size_t>((key * 0x9E3779B97F4A7C15u) >> 20) & (keys_.size() - 1);
+        while (keys_[at] != none && keys_[at] != key) at = (at + 1) & (keys_.size() - 1);
+        return at;
+    }
+    std::vector<std::uint64_t> keys_;
+    std::vector<std::uint32_t> values_;
+};
+
+}  // namespace
+
+std::vector<std::uint32_t> places_of(const Mesh& mesh) {
+    std::vector<std::uint32_t> out(mesh.positions.size());
+    // The first corner of each kind of place, those of one key one after another.
+    std::vector<std::uint32_t> next(mesh.positions.size(), 0xffffffffu);
+    Table first(mesh.positions.size());
+    for (std::uint32_t corner = 0; corner < out.size(); ++corner) {
+        const Vec3 at = mesh.positions[corner];
+        const auto bits = [](float value) { return std::bit_cast<std::uint32_t>(value + 0.0f); };  // −0 as 0
+        std::uint64_t key = (static_cast<std::uint64_t>(bits(at.x)) * 0x9E3779B97F4A7C15u) ^ (static_cast<std::uint64_t>(bits(at.y)) * 0xC2B2AE3D27D4EB4Fu) ^ (static_cast<std::uint64_t>(bits(at.z)) << 21);
+        if (key == Table::none) --key;
+        const std::size_t slot = first.slot(key);
+        out[corner] = corner;
+        if (first.keys_[slot] == Table::none) {
+            first.keys_[slot] = key, first.values_[slot] = corner;
+            continue;
         }
-        cluster.bounds = sphere_of(corners);
+        std::uint32_t other = first.values_[slot];
+        while (!(mesh.positions[other] == at) && next[other] != 0xffffffffu) other = next[other];
+        if (mesh.positions[other] == at) out[corner] = other;
+        else next[other] = corner;
+    }
+    return out;
+}
+
+std::vector<std::vector<std::uint32_t>> rims_of(const Mesh& mesh, std::span<const std::uint32_t> places, std::span<const std::uint8_t> chosen) {
+    // Each side as it goes round its triangle; met the other way by a neighbour, neither is on the rim.
+    const auto count = static_cast<std::size_t>(std::ranges::count_if(chosen, [](std::uint8_t one) { return one != 0; }));
+    Table open(count * 3);
+    std::vector<std::uint8_t> live(open.keys_.size());
+    for (std::uint32_t triangle = 0; triangle < mesh.triangles() && triangle < chosen.size(); ++triangle) {
+        if (!chosen[triangle]) continue;
+        const std::array<std::uint32_t, 3> at{places[mesh.indices[triangle * 3]], places[mesh.indices[triangle * 3 + 1]], places[mesh.indices[triangle * 3 + 2]]};
+        if (at[0] == at[1] || at[1] == at[2] || at[2] == at[0]) continue;
+        for (std::size_t side = 0; side < 3; ++side) {
+            const std::uint64_t from = at[side], to = at[(side + 1) % 3];
+            const std::size_t back = open.slot(to << 32 | from);
+            if (open.keys_[back] != Table::none && live[back]) {
+                live[back] = 0;
+                continue;
+            }
+            const std::size_t slot = open.slot(from << 32 | to);
+            open.keys_[slot] = from << 32 | to, live[slot] = 1;
+        }
+    }
+    // What is left, by where each begins; then end to end from the lowest corner on.
+    std::vector<std::array<std::uint32_t, 2>> sides;
+    for (std::size_t slot = 0; slot < open.keys_.size(); ++slot)
+        if (live[slot]) sides.push_back({static_cast<std::uint32_t>(open.keys_[slot] >> 32), static_cast<std::uint32_t>(open.keys_[slot])});
+    std::ranges::sort(sides);
+    std::vector<std::uint8_t> used(sides.size());
+    std::vector<std::vector<std::uint32_t>> out;
+    for (std::size_t first = 0; first < sides.size(); ++first) {
+        if (used[first]) continue;
+        std::vector<std::uint32_t>& rim = out.emplace_back();
+        for (std::size_t side = first; side < sides.size() && !used[side];) {
+            used[side] = 1;
+            rim.push_back(sides[side][0]);
+            const std::uint32_t to = sides[side][1];
+            if (to == rim.front()) break;
+            auto on = std::ranges::lower_bound(sides, to, {}, [](const auto& one) { return one[0]; });
+            while (on != sides.end() && (*on)[0] == to && used[static_cast<std::size_t>(on - sides.begin())]) ++on;
+            if (on == sides.end() || (*on)[0] != to) {
+                rim.push_back(to);
+                break;
+            }
+            side = static_cast<std::size_t>(on - sides.begin());
+        }
+    }
+    return out;
+}
+
+void refit(ClusteredMesh& mesh, std::vector<Vec3>& normals) {
+    for (Cluster& cluster : mesh.clusters) {
+        const std::span<const std::uint32_t> indices(mesh.mesh.indices.data() + cluster.first_index, static_cast<std::size_t>(cluster.triangle_count) * 3);
+        const std::vector<Vec3>& positions = mesh.mesh.positions;
+        normals.resize(cluster.triangle_count);
+        Vec3 facing{};
+        Box3 box;
+        for (std::size_t triangle = 0; triangle < normals.size(); ++triangle) {
+            const Vec3 one = positions[indices[triangle * 3]], two = positions[indices[triangle * 3 + 1]], three = positions[indices[triangle * 3 + 2]];
+            box.grow(one), box.grow(two), box.grow(three);
+            normals[triangle] = math::normalized(math::cross(two - one, three - one));
+            facing = facing + normals[triangle];
+        }
+        const Vec3 centre = box.empty() ? Vec3{} : box.centre();
+        float farthest = 0;
+        for (const std::uint32_t index : indices) farthest = std::max(farthest, math::dot(positions[index] - centre, positions[index] - centre));
+        cluster.bounds = {centre, std::sqrt(farthest)};
         // The cone: about the mean of the triangles' normals, as wide as the one farthest from it; said only where
         // they all face within a quarter turn of that mean (else there is nowhere the whole cluster faces away from).
         const Vec3 axis = math::normalized(facing);
         float least = 1;
-        for (std::size_t corner = 0; corner + 2 < corners.size(); corner += 3) {
-            const Vec3 normal = math::normalized(math::cross(corners[corner + 1] - corners[corner], corners[corner + 2] - corners[corner]));
-            if (normal == Vec3{}) continue;  // a triangle of no area faces nowhere
-            least = std::min(least, math::dot(axis, normal));
-        }
+        for (const Vec3 normal : normals)
+            if (!(normal == Vec3{})) least = std::min(least, math::dot(axis, normal));  // a triangle of no area faces nowhere
         cluster.cone_axis = {0, 0, 1}, cluster.cone_cutoff = 2;
         if (!(axis == Vec3{}) && least > 0.1f) {
             cluster.cone_axis = axis;
@@ -263,6 +389,16 @@ Mesh surface(const std::function<float(float x, float z)>& height, Vec2 x_range,
         }
     compute_normals(mesh);
     return mesh;
+}
+
+double volume(const Mesh& mesh) noexcept {
+    double six = 0;
+    for (std::size_t at = 0; at + 2 < mesh.indices.size(); at += 3) {
+        const Vec3 a = mesh.positions[mesh.indices[at]], b = mesh.positions[mesh.indices[at + 1]], c = mesh.positions[mesh.indices[at + 2]];
+        six += static_cast<double>(a.x) * (static_cast<double>(b.y) * c.z - static_cast<double>(b.z) * c.y) + static_cast<double>(a.y) * (static_cast<double>(b.z) * c.x - static_cast<double>(b.x) * c.z) +
+               static_cast<double>(a.z) * (static_cast<double>(b.x) * c.y - static_cast<double>(b.y) * c.x);
+    }
+    return six / 6;
 }
 
 }  // namespace mlibs::geom

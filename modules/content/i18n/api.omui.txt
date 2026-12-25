@@ -11,11 +11,12 @@ export import :catalog;
 namespace mlibs::i18n {
   class Catalog {
     std::expected<void, std::string> add(std::string_view key, std::string_view source);
+    void add(Catalog other);
     [[nodiscard]] const Message* find(std::string_view key) const noexcept;
     [[nodiscard]] std::size_t size() const noexcept;
     [[nodiscard]] std::vector<std::string> keys() const;
   };
-  [[nodiscard]] std::expected<Catalog, std::vector<Diagnostic>> read_messages(std::string_view json, std::string_view file = "messages.xdef.json");
+  [[nodiscard]] std::expected<Catalog, std::vector<mlibs::json::Problem>> read_messages(std::string_view json, std::string_view file = "messages.xdef.json");
   [[nodiscard]] std::vector<std::string> compare(const Catalog& reference, const Catalog& translation);
   class Library {
     void add(std::shared_ptr<const LocaleData> data);
@@ -44,6 +45,7 @@ namespace mlibs::i18n {
   [[nodiscard]] Catalog pseudo_catalog(const Catalog& source);
 }
 == mlibs.i18n.api:data
+export import mlibs.json;
 namespace mlibs::i18n {
   enum class Width : std::uint8_t { wide, abbreviated, narrow };
   enum class DateStyle : std::uint8_t { full, long_, medium, short_ };
@@ -102,14 +104,8 @@ namespace mlibs::i18n {
     RelativeData relative;
     ListData lists;
   };
-  struct Diagnostic {
-    std::string file;
-    int line = 0, column = 0;
-    std::string message;
-    [[nodiscard]] std::string text() const;
-  };
-  [[nodiscard]] std::expected<LocaleData, std::vector<Diagnostic>> read_locale_data(std::string_view json, std::string_view file = "locale.xdef.json");
-  [[nodiscard]] std::expected<LikelySubtags, std::vector<Diagnostic>> read_likely_subtags(std::string_view json, std::string_view file = "likely.locale.xdef.json");
+  [[nodiscard]] std::expected<LocaleData, std::vector<mlibs::json::Problem>> read_locale_data(std::string_view json, std::string_view file = "locale.xdef.json");
+  [[nodiscard]] std::expected<LikelySubtags, std::vector<mlibs::json::Problem>> read_likely_subtags(std::string_view json, std::string_view file = "likely.locale.xdef.json");
 }
 == mlibs.i18n.api:format
 namespace mlibs::i18n {
@@ -173,6 +169,7 @@ namespace mlibs::i18n {
 == mlibs.i18n.api:message
 namespace mlibs::i18n {
   using Arg = std::variant<std::monostate, bool, std::int64_t, double, std::string, CivilTime, std::vector<std::string>>;
+  template <class Tree> [[nodiscard]] Arg arg_of(const Tree& value);
   class Args {
     Args() = default;
     Args(std::initializer_list<std::pair<std::string_view, Arg>> values);

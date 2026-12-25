@@ -88,6 +88,13 @@ namespace mlibs::devtools::consumer {
 }
 == mlibs.devtools.deps
 namespace mlibs::devtools::deps {
+  [[nodiscard]] const toml::table* table_at(const toml::table* data, std::string_view key);
+  [[nodiscard]] const toml::table* table_at(const toml::table& data, std::string_view key);
+  [[nodiscard]] std::string string_at(const toml::table* data, std::string_view key);
+  [[nodiscard]] std::vector<std::string> strings_at(const toml::table* data, std::string_view key);
+  [[nodiscard]] std::string package_name(const toml::table& data);
+  [[nodiscard]] std::vector<std::pair<std::string, const toml::node*>> entries(const toml::table& table, std::string_view prefix = {…});
+  [[nodiscard]] std::set<std::string> features_on(const toml::table& data, const std::set<std::string>& asked, bool defaults);
   struct Rewritten {
     std::string text;
     std::vector<std::string> changed;
@@ -229,8 +236,14 @@ namespace mlibs::devtools::lanes {
     std::vector<std::string> lanes;
     std::string what;
   };
+  struct Before {
+    std::vector<std::string> steps;
+    std::string run;
+    int minutes = 0;
+  };
   struct Catalogue {
     std::vector<Lane> lanes;
+    Before before;
     std::vector<Group> groups;
     std::map<std::string, std::string, std::less<>> events;
     const Lane* lane(std::string_view name) const;
@@ -262,6 +275,7 @@ namespace mlibs::devtools::lead {
   inline constexpr std::string_view metrics_path = "tests/bench/competitors/lead.metrics.xdef.json";
   inline constexpr double behind = 0.95, ahead = 1.2, far = 10.0;
   [[nodiscard]] std::string_view tier(double ratio);
+  [[nodiscard]] std::string_view speedup(double ratio);
   [[nodiscard]] double median(std::vector<double> values);
   [[nodiscard]] std::pair<double, double> interval(std::span<const double> values, std::uint64_t seed = 20261108, int resamples = 4000);
   [[nodiscard]] std::vector<std::string> samples(std::string_view output, std::string_view series, std::string_view series_field, std::string_view key, int round);
@@ -276,6 +290,7 @@ namespace mlibs::devtools::lead {
     std::string said;
   };
   [[nodiscard]] std::expected<std::vector<Verdict>, std::string> verdicts(std::string_view metrics, std::string_view samples_text, std::string_view ledger, const Context& context, std::vector<std::string>& skipped);
+  [[nodiscard]] std::expected<std::vector<Verdict>, std::string> verdicts_of(const std::filesystem::path& root, const std::filesystem::path& samples, const Context& context, std::vector<std::string>& skipped);
   inline constexpr std::array supports{…};
   [[nodiscard]] std::string_view capability_verdict(std::span<const std::string> support);
   [[nodiscard]] std::expected<std::map<std::string, std::string>, std::string> pages(std::string_view metrics, std::string_view features, std::string_view ledger);
@@ -291,7 +306,7 @@ namespace mlibs::devtools::lint {
   [[nodiscard]] std::vector<Problem> run(const std::filesystem::path& root, std::span<const std::string> only = {…}, std::vector<Spent>* spent = nullptr);
   [[nodiscard]] std::optional<std::vector<std::string>> needles(std::string_view pattern);
   [[nodiscard]] std::vector<Problem> select(std::vector<Problem> problems, std::span<const std::string> only);
-  [[nodiscard]] std::string strip_comments(std::string_view text);
+  [[nodiscard]] std::string strip_comments(std::string_view text, bool keep_literals = false);
   int self_test(const std::filesystem::path& root, const std::filesystem::path& scratch, std::ostream& out);
 }
 == mlibs.devtools.lint:problem
@@ -300,6 +315,8 @@ namespace mlibs::devtools::lint {
     std::string rule;
     std::string where;
     std::string message;
+    std::string until;
+    [[nodiscard]] bool counts() const noexcept;
     [[nodiscard]] std::string text() const;
     bool operator==(const Problem&) const = default;
   };
@@ -318,6 +335,7 @@ namespace mlibs::devtools::members {
     std::string path;
     std::vector<std::string> uses;
   };
+  std::string normal(std::string_view path);
   std::vector<std::string> listed(std::string_view root_manifest);
   std::vector<std::string> expanded(const std::filesystem::path& root);
   std::map<std::string, std::string> inherited(std::string_view root_manifest);
@@ -326,6 +344,29 @@ namespace mlibs::devtools::members {
   std::vector<std::string> with_consumers(std::span<const std::string> chosen, std::span<const Member> all);
   std::vector<std::vector<std::string>> blocks(std::span<const std::string> members, std::size_t count);
   std::string cover_problem(std::span<const std::string> members, std::span<const std::vector<std::string>> blocks);
+}
+== mlibs.devtools.preflight
+namespace mlibs::devtools::preflight {
+  struct Step {
+    std::string name;
+    bool passed = false;
+    double seconds = 0;
+    std::string on;
+    std::string failure;
+  };
+  struct Record {
+    std::string tree;
+    std::vector<Step> steps;
+    [[nodiscard]] const Step* step(std::string_view name) const;
+  };
+  [[nodiscard]] std::filesystem::path file(const std::filesystem::path& root);
+  [[nodiscard]] std::expected<Record, std::string> read(std::string_view text);
+  [[nodiscard]] std::string written(const Record& record);
+  [[nodiscard]] Record with(Record record, std::string_view tree, Step step);
+  [[nodiscard]] std::vector<std::string> lacking(const Record& record, std::string_view tree, std::span<const std::string> asked);
+  [[nodiscard]] std::expected<std::string, std::string> tree(const std::filesystem::path& root);
+  [[nodiscard]] std::expected<Record, std::string> recorded(const std::filesystem::path& root);
+  [[nodiscard]] std::expected<void, std::string> note(const std::filesystem::path& root, std::string_view tree, Step step);
 }
 == mlibs.devtools.program
 namespace mlibs::devtools::program {
@@ -355,6 +396,7 @@ namespace mlibs::devtools::repos {
   struct Repository {
     std::string name;
     std::vector<std::pair<std::string, std::string>> paths;
+    std::string account;
   };
   struct Landing {
     std::size_t repository = 0;

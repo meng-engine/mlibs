@@ -58,6 +58,44 @@ struct Vec3 {
     return from + (to - from) * share;
 }
 
+// Two numbers in doubles: a place of a drawing, which is metres across and right to a small part of a micrometre.
+struct Vec2d {
+    double x = 0, y = 0;
+    friend constexpr bool operator==(const Vec2d& one, const Vec2d& other) noexcept { return one.x == other.x && one.y == other.y; }
+    friend constexpr Vec2d operator+(Vec2d one, Vec2d other) noexcept { return {one.x + other.x, one.y + other.y}; }
+    friend constexpr Vec2d operator-(Vec2d one, Vec2d other) noexcept { return {one.x - other.x, one.y - other.y}; }
+    friend constexpr Vec2d operator*(Vec2d vector, double scale) noexcept { return {vector.x * scale, vector.y * scale}; }
+};
+
+// A place kept in doubles: where a thing is in a world so large, or looked at so closely, that a float's 24 bits would
+// not tell it from the place beside it. It is not drawn with: what is drawn is the difference from a place near the eye
+// (`narrowed(place - near)`), which a float holds to as many figures as anything else in the picture.
+struct Vec3d {
+    double x = 0, y = 0, z = 0;
+    friend constexpr bool operator==(const Vec3d& one, const Vec3d& other) noexcept { return one.x == other.x && one.y == other.y && one.z == other.z; }
+    friend constexpr Vec3d operator+(Vec3d one, Vec3d other) noexcept { return {one.x + other.x, one.y + other.y, one.z + other.z}; }
+    friend constexpr Vec3d operator-(Vec3d one, Vec3d other) noexcept { return {one.x - other.x, one.y - other.y, one.z - other.z}; }
+    friend constexpr Vec3d operator*(Vec3d vector, double scale) noexcept { return {vector.x * scale, vector.y * scale, vector.z * scale}; }
+};
+[[nodiscard]] constexpr double dot(Vec2d one, Vec2d other) noexcept {
+    return one.x * other.x + one.y * other.y;
+}
+[[nodiscard]] constexpr double cross(Vec2d one, Vec2d other) noexcept {
+    return one.x * other.y - one.y * other.x;
+}
+[[nodiscard]] constexpr Vec2d mix(Vec2d from, Vec2d to, double share) noexcept {
+    return from + (to - from) * share;
+}
+[[nodiscard]] constexpr double dot(Vec3d one, Vec3d other) noexcept {
+    return one.x * other.x + one.y * other.y + one.z * other.z;
+}
+[[nodiscard]] constexpr Vec3d cross(Vec3d one, Vec3d other) noexcept {
+    return {one.y * other.z - one.z * other.y, one.z * other.x - one.x * other.z,
+            one.x * other.y - one.y * other.x};
+}
+[[nodiscard]] constexpr Vec3d widened(Vec3 vector) noexcept { return {vector.x, vector.y, vector.z}; }
+[[nodiscard]] constexpr Vec3 narrowed(Vec3d vector) noexcept { return {static_cast<float>(vector.x), static_cast<float>(vector.y), static_cast<float>(vector.z)}; }
+
 struct Vec4 {
     float x = 0, y = 0, z = 0, w = 0;
     constexpr Vec4() noexcept = default;
@@ -112,6 +150,15 @@ struct Quat {
     const Vec3 twice = cross(axis, vector) * 2.0f;
     return vector + twice * rotation.w + cross(axis, twice);
 }
+// The same in doubles (q v q⁻¹), for what is placed to more figures than a float holds. A template, so that three
+// numbers in braces stay a `Vec3`.
+template <std::same_as<Vec3d> Wide>
+[[nodiscard]] constexpr Vec3d rotate(const Quat& rotation, Wide vector) noexcept {
+    const auto cross_of = [](Vec3d one, Vec3d other) { return Vec3d{one.y * other.z - one.z * other.y, one.z * other.x - one.x * other.z, one.x * other.y - one.y * other.x}; };
+    const Vec3d axis{rotation.x, rotation.y, rotation.z};
+    const Vec3d twice = cross_of(axis, vector) * 2.0;
+    return vector + twice * static_cast<double>(rotation.w) + cross_of(axis, twice);
+}
 // The way from one rotation to another along the shorter arc, of length 1: a normalised mix — the
 // same path as the spherical one, at a speed that is not quite even, and no trigonometry.
 [[nodiscard]] inline Quat mix(const Quat& from, const Quat& to, float share) noexcept {
@@ -130,6 +177,9 @@ struct Quat {
 [[nodiscard]] Quat slerp(const Quat& from, const Quat& to, float share) noexcept;
 // The angle the shorter way from one rotation to the other turns by: 0 … π.
 [[nodiscard]] float angle_between(const Quat& from, const Quat& to) noexcept;
+// The shortest rotation that takes one direction to another (each of any length above 0; where one has none: no
+// rotation). Between opposite ones, half a turn about an axis square to them.
+[[nodiscard]] Quat between(Vec3 from, Vec3 to) noexcept;
 // A rotation of length 1 is exp of a vector: its axis times half its angle. `log` gives that vector (of length
 // 0 … π, the half angle of the rotation as written); `exp` the rotation back, of length 1.
 [[nodiscard]] Vec3 log(const Quat& rotation) noexcept;

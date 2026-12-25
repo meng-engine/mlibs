@@ -29,16 +29,31 @@ cxxflags = ["-ffp-contract=off", "-fno-fast-math"]
 # shares carries no third-party code (D-99: dependency isolation, as a feature since RC1.5).
 boolean = { sources = ["src/boolean/*.cppm", "src/boolean/native/*.cpp"] }
 
+# The nearest points in any number of dimensions (src/nearest/, `import mlibs.geom.nearest;`): a k-d tree
+# through mwrap's nanoflann, asked for by what searches (hanim's motion matching), for the same isolation.
+nearest = { sources = ["src/nearest/*.cppm", "src/nearest/native/*.cpp"] }
+
+# An outline of the plane grown or shrunk, a line made a band (src/offset/, `import mlibs.geom.offset;`): Clipper2 through
+# mwrap's collection, for the same isolation. (Outlines are combined by their regions, without it.)
+offset = { sources = ["src/offset/*.cppm", "src/offset/native/*.cpp"] }
+
 [feature-deps.boolean]
 mcpplibs.mwrap.manifold = "3.5.5.1"
 
+[feature-deps.nearest]
+mcpplibs.mwrap = { version = "2026.12.23.1", features = ["nanoflann"] }
+
+[feature-deps.offset]
+mcpplibs.mwrap = { version = "2026.12.23.1", features = ["clipper2"] }
+
 [test]
-features = ["boolean"]
+features = ["boolean", "nearest", "offset"]
 
 [dependencies]
 mlibs.utils = { path = "../utils" }
 mlibs.math = { path = "../math" }
 
 [dev-dependencies]
-mcpplibs.mtest = "0.11.6"
+mcpplibs.mtest = "0.11.7"
+mlibs.json = { path = "../json" }  # tests/region_polygons_test.cpp reads Skia's results
 mlibs.cts = { path = "../cts" }

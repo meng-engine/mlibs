@@ -16,7 +16,7 @@ std::filesystem::path root() { return std::filesystem::path(std::source_location
 static UTest cases{"devtools.lint", [] {
     "each rule catches its planted violation, and nothing else complains there"_test = [] {
         std::ostringstream said;
-        const auto scratch = std::filesystem::temp_directory_path() / "omui-devtools-lint-test";
+        const auto scratch = std::filesystem::temp_directory_path() / std::format("omui-devtools-lint-{:08x}", std::random_device{}());  // its own: two runs at once share nothing
         const int failed = lint::self_test(root(), scratch, said);
         std::filesystem::remove_all(scratch);
         expect(eq(failed, 0)) << said.str();
@@ -27,8 +27,12 @@ static UTest cases{"devtools.lint", [] {
         std::vector<lint::Spent> spent;
         const auto problems = lint::run(root(), {}, &spent);
         std::string listed;
-        for (const auto& problem : problems) listed += problem.text() + "\n";
-        expect(problems.empty()) << listed;
+        for (const auto& problem : problems)
+            if (problem.counts()) listed += problem.text() + "\n";
+        expect(listed.empty()) << listed;
+        // What is said and not counted names the change that removes it, and is a duplicate: the owner rule's.
+        for (const auto& problem : problems)
+            if (!problem.counts()) expect(problem.rule == "owner" && !problem.until.empty()) << problem.text();
         // Its parts' times, said when the whole took long (a run takes seconds where the tree is cached), with how many
         // files the tree holds outside its build trees and its largest ones (what the rules read).
         const double whole = std::ranges::fold_left(spent, 0.0, [](double sum, const lint::Spent& part) { return sum + part.time.count(); });
@@ -56,6 +60,11 @@ static UTest cases{"devtools.lint", [] {
         expect(eq(std::ranges::count(code, '\n'), std::ranges::count(text, '\n')));
         expect(!code.contains("#define") && !code.contains("old::") && !code.contains("unistd")) << code;
         expect(code.contains("int a;") && code.contains("int n = 1'000;")) << code;
+        // Keeping the literals (a protocol's constant, a format's keys): the comments alone go, the lines stay.
+        const std::string literal = lint::strip_comments(text, true);
+        expect(eq(std::ranges::count(literal, '\n'), std::ranges::count(text, '\n')));
+        expect(!literal.contains("#define") && literal.contains("\"old::x\"") && literal.contains("#include <unistd.h>") && literal.contains("'\"'"))
+            << literal;
     };
 
     "what a pattern's every match holds: a file without any of it is not searched (red 184)"_test = [] {
@@ -83,6 +92,6 @@ static UTest cases{"devtools.lint", [] {
         const auto kept = lint::select({{"macros", "a.cpp:1", "one"}, {"layout", "b", "two"}, {"macros", "c.cpp:2", "three"}}, only);
         expect(eq(kept.size(), std::size_t{2}));
         for (const auto& problem : kept) expect(eq(problem.rule, std::string("macros")));
-        expect(eq(lint::rules().size(), std::size_t{51}));  // readme, root-shape and links (a repository's shape) the last
+        expect(eq(lint::rules().size(), std::size_t{54}));  // member-dag (packages in a circle) the last
     };
 }};

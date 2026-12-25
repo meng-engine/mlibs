@@ -4,6 +4,7 @@
 module mlibs.devtools.lint;
 
 import std;
+import mcpplibs.os;
 import nlohmann.json;
 import mlibs.devtools.api;
 import mlibs.devtools.lead;
@@ -11,6 +12,7 @@ import mlibs.devtools.run;
 import mlibs.xdef.tool;
 import mlibs.devtools.repos;
 import :tree;
+import mlibs.ascii;
 
 namespace mlibs::devtools::lint {
 
@@ -44,7 +46,7 @@ constexpr Rule all_rules[]{
     {"platform", "no operating-system header, environment or process access: through mcpplibs.os"},
     {"thirdparty", "a wrapped C library (mcpplibs.mwrap.*) only in a native/ unit (D-83); no third-party header, no compat.* in a manifest, one wrap a library (D-355)"},
     {"legacy-import", "no removed forwarder, Lua or Python binding, omui:: alias of another owner, or the engine's old name (D-106, D-138, D-234)"},
-    {"testing", "mlibs.testing only in test programs (tests/)"},
+    {"testing", "mlibs.testing only in test programs (tests/); a suite under tests/<name>/ is its file's own (`static`): the directory is one program"},
     {"cmdline", "a program's command line declared with mcpplibs.cmdline, never scanned by hand (D-56)"},
     {"naming", "no bare `mui`: the owner's name (openmui, omui, a product, mlibs, meng); the system's own files keep theirs"},
     {"exceptions", "no throw / try in runtime and module sources; a native/ unit may catch a library's"},
@@ -52,12 +54,14 @@ constexpr Rule all_rules[]{
     {"split", "no path climbs from a file out of its repository, but into a repository beside it, and none names a place its repository's export moves: each is exported alone"},
     {"determinism", "deterministic members call no libm transcendental"},
     {"owner", "each capability has one owner (tools/lint/capabilities.owners.xdef.json)"},
+    {"repeated", "no 100 words of implementation alike in two files, word for word (D-431; known ones said, not counted)"},
     {"toml", "every manifest is TOML (a child dependency's key beside its parent is quoted)"},
     {"members", "every listed member has an mcpp.toml, and every mcpp.toml is listed"},
     {"manifest", "namespaced dependencies are dotted keys of [dependencies], never tables of their own"},
     {"layering", "a member depends only on the layers below it (D-82)"},
     {"modules", "an independent component (mlibs, the kernels) depends on nothing above it (D-55)"},
     {"project-dag", "no project depends on one not below it, nor on a tier above its own, its tests included (D-161, D-231)"},
+    {"member-dag", "no package reaches itself through its dependencies, its tests' and its build's among them: packages in a circle cannot be planned together"},
     {"repo-dag", "every file lands in one repository (system.repos.xdef.ts); a dependency into another repository is one its identity declares, at its layer or below, with no cycle (design 2026-12-17)"},
     {"layout", "a library's directory is its name; a directory with packages lists them in its README (D-80)"},
     {"licenses", "every index package is in tools/lint/licenses.toml; no GPL or AGPL; LGPL only dynamic (D-83)"},
@@ -69,6 +73,7 @@ constexpr Rule all_rules[]{
     {"documents", "every view document, scenario and trace is valid against its committed schema (spec/schema)"},
     {"media", "a picture is under 1 MB; every showcase's README shows its own picture from media/"},
     {"ops", "a package that declares operations has their catalogs (<product>.ops.xdef.ts) with tasks, each catalog's committed outputs current, each whole name it gives another's found there; no hand-written skill (D-321)"},
+    {"schema", "a schema's declaration (<name>.schema.xdef.ts) reads, and where it names its code that code is what schema-gen makes now (WO2)"},
     {"agent-surface", "every package of a project says how an agent reaches what it holds (D-174)"},
     {"data-format", "every declared data file's kind registered by one owner; every committed snapshot current (mlibs.xdef, D-209)"},
     {"typescript", "no *.omui.toml data file: data are TypeScript modules or their JSON snapshots (D-139)"},
@@ -86,7 +91,7 @@ constexpr Rule all_rules[]{
     {"platform-table", "every cell of docs/release.platforms.xdef.json is real, software, unverified or unsupported, with its evidence or need (D-201)"},
     {"docs-code", "a guide's code is a member's file CI runs (<!-- code: file#region -->) or ```sh; en and zh keep the same headings (plan §6.3)"},
     {"api", "a package's committed api.omui.txt is its exported surface now (api -p MEMBER --write)"},
-    {"readme", "a repository's README at most 100 lines, opening with its identity's sentence; its zh twin, AGENTS.md (≤ 60) and STATUS.md (≤ 200) (design 2026-12-17 §4.3)"},
+    {"readme", "every package has a README, each at most 50 lines; a repository's opens with its identity's sentence, beside it its zh twin, AGENTS.md (≤ 60) and STATUS.md (≤ 200) (design 2026-12-17 §4.3)"},
     {"root-shape", "a repository's root holds the files every one holds and only the directories §4.3 names (design 2026-12-17 §4.3)"},
     {"links", "a document's relative link names a file or directory that is there"},
     {"workflows", "a workflow's plain value holds no `: ` — the file would not parse, and nothing of it would run (quote it or say it otherwise)"},
@@ -118,13 +123,6 @@ std::vector<std::string_view> lines_of(std::string_view text) {
     return out;
 }
 
-std::string_view trimmed(std::string_view line) {
-    const auto first = line.find_first_not_of(" \t\r");
-    if (first == std::string_view::npos) return {};
-    const auto last = line.find_last_not_of(" \t\r");
-    return line.substr(first, last - first + 1);
-}
-
 // The sources under the root, as paths from it ("/" separated), in order.
 std::vector<std::string> source_files(const fs::path& root) {
     std::vector<std::string> out;
@@ -136,11 +134,9 @@ std::vector<std::string> source_files(const fs::path& root) {
             if (skipped_directory(it->path())) it.disable_recursion_pending();
             continue;
         }
-        const auto extension = it->path().extension().generic_u8string();
-        const std::string_view suffix(reinterpret_cast<const char*>(extension.data()), extension.size());
-        if (!std::ranges::contains(source_suffixes, suffix)) continue;
-        const auto relative = it->path().lexically_relative(root).generic_u8string();
-        out.emplace_back(reinterpret_cast<const char*>(relative.data()), relative.size());
+        const std::string suffix = mcpplibs::os::fs::generic_utf8(it->path().extension());
+        if (!std::ranges::contains(source_suffixes, std::string_view(suffix))) continue;
+        out.push_back(mcpplibs::os::fs::generic_utf8(it->path().lexically_relative(root)));
     }
     std::ranges::sort(out);
     return out;
@@ -289,14 +285,20 @@ struct Capability {
     // file without any is not searched — std::regex unoptimized over libc++ took minutes over the tree (red 184).
     std::optional<std::vector<std::string>> needles;
     bool folded = false;
+    bool strings = false;  // the signature is in literals (a protocol's constant, a format's keys): only comments removed
     std::size_t window = 1;
     std::vector<std::string> mine, within, skip;
+    // Known duplicates: a path that still has it and the change that removes it (`until`), said and not counted.
+    std::vector<std::pair<std::string, std::string>> known;
     std::string sample_path, sample_text;
 };
 
+// The marker any capability takes on a line that keeps a deliberate exception, its reason written beside it.
+constexpr std::string_view owner_marker = "OWNER-OK:";
+
 std::vector<Capability> owners_of(const fs::path& file) {
     std::vector<Capability> out;
-    const auto text = read_text(file);
+    const auto text = mcpplibs::os::fs::read(file);
     if (!text) return out;
     const auto data = json::parse(*text, nullptr, false);
     if (data.is_discarded() || !data.contains("capability")) return out;
@@ -314,9 +316,13 @@ std::vector<Capability> owners_of(const fs::path& file) {
         if (capability.needles && folded)
             for (auto& needle : *capability.needles) std::ranges::transform(needle, needle.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         capability.folded = folded;
+        capability.strings = row.value("strings", false);
         capability.window = row.value("window", std::size_t{1});
         for (const auto& path : row.value("paths", json::array())) capability.mine.push_back(path.get<std::string>());
-        for (const auto& allow : row.value("allow", json::array())) capability.mine.push_back(allow["path"].get<std::string>());
+        for (const auto& allow : row.value("allow", json::array())) {
+            if (const auto until = allow.value("until", std::string()); !until.empty()) capability.known.emplace_back(allow["path"].get<std::string>(), until);
+            else capability.mine.push_back(allow["path"].get<std::string>());
+        }
         for (const auto& path : row.value("within", json::array())) capability.within.push_back(path.get<std::string>());
         for (const auto& part : row.value("skip", json::array())) capability.skip.push_back(part.get<std::string>());
         if (row.contains("sample")) {
@@ -351,6 +357,8 @@ struct Patterns {
     // The agent kernel and its control were mlibs': magent's since 2026-12-20 (`meng.agent`, `meng.agent.control`).
     std::regex moved_agent{R"((^|[^\w])mlibs(\.(agent|control|session)\b|::(agent|control|session)::))"};
     std::regex testing_import{R"((export\s+)?import\s+(mlibs|openmui)\.testing\b)"};
+    std::regex shared_suite{R"((mcpplibs::mtest::)?UTest\s+\w+\s*[{(=])"};       // at the line's start: not `static`, not in a function
+    std::regex directory_test{R"((^|.*/)tests/[^/]+/[^/]+\.cpp$)"};
     std::regex hand_parsed{R"(==\s*"--[A-Za-z]|starts_with\("--[A-Za-z]|\bargv\[[a-z_]\w*\])"};
     std::regex bare_mui{R"(\bmui(::|_[a-z])|\bMUI_|\bnamespace\s+mui\b|\bmodule\s+mui\b|import\s+mui\b)"};
     std::regex thrown{R"(\bthrow\b)"};
@@ -394,18 +402,19 @@ void check_source(std::string_view rel, std::string_view text, const Patterns& r
     const bool in_native = has_part("native");
     const bool in_tests = has_part("tests");
     const auto at = [&](std::size_t no) { return std::format("{}:{}", rel, no); };
-    const auto add = [&](std::string_view rule, std::string where, std::string message) {
-        problems.push_back({std::string(rule), std::move(where), std::move(message)});
+    const auto add = [&](std::string_view rule, std::string where, std::string message, std::string until = {}) {
+        problems.push_back({std::string(rule), std::move(where), std::move(message), std::move(until)});
     };
 
     const auto dot = rel.rfind('.');
     if (dot != std::string_view::npos && std::ranges::contains(header_suffixes, rel.substr(dot)) && !is_the_header)
         add("headers", std::string(rel), "a header file; openmui has one header (openmui.h), the rest are modules");
 
+    const bool of_directory = in_tests && match_start(rel, re.directory_test);
     for (std::size_t index = 0; index < lines.size(); ++index) {
         const std::size_t no = index + 1;
         const std::string_view line = lines[index];
-        const std::string_view stripped = trimmed(line);
+        const std::string_view stripped = mlibs::ascii::trimmed(line, " \t\r");
         const std::string_view original = index < raw.size() ? raw[index] : std::string_view{};
         if (stripped.starts_with('#')) {
             if (match_start(stripped, re.define) && !is_the_header) add("macros", at(no), "#define; use constexpr, consteval or a module partition");
@@ -444,6 +453,8 @@ void check_source(std::string_view rel, std::string_view text, const Patterns& r
             if (match_start(stripped, re.testing_import) && !in_tests && !rel.starts_with("modules/base/utils/src/testing/"))
                 add("testing", at(no), "mlibs.testing is for test programs (tests/): no artifact carries it");
         }
+        if (of_directory && line.contains("UTest") && match_start(line, re.shared_suite))
+            add("testing", at(no), "a suite seen by the other files of its directory's program: `static UTest …` (two of a name do not link)");
         if (line.contains("omui::") && search(line, re.legacy_alias))
             add("legacy-import", at(no), "an omui:: alias of another owner's namespace (D-106): name the owner");
         if (stripped.contains("xengine") && search(stripped, re.renamed_engine))
@@ -501,8 +512,9 @@ void check_source(std::string_view rel, std::string_view text, const Patterns& r
     }
 
     const std::string_view top = parts.empty() ? std::string_view{} : parts.front();
-    // A project's toolkit (modules/projects/<project>/tools/, plan §4.5) is tool code, as the repository's tools/ is.
-    const bool in_toolkit = rel.starts_with("modules/projects/") && rel.contains("/tools/");
+    // A project's toolkit and its programs (modules/projects/<project>/tools/ and apps/, plan §4.5, D-327) are tool code, as the
+    // repository's tools/ is.
+    const bool in_toolkit = rel.starts_with("modules/projects/") && (rel.contains("/tools/") || rel.contains("/apps/"));
     if ((top == "modules" || top == "mgame") && !in_tests && !in_toolkit) {
         // A native/ unit adapts a third-party library: it may catch what the library throws, to answer std::expected.
         const std::regex& pattern = in_native ? re.thrown : re.thrown_or_caught;
@@ -516,13 +528,24 @@ void check_source(std::string_view rel, std::string_view text, const Patterns& r
             if (lines[index].contains("string()") && search(lines[index], re.narrowed) && !(index < raw.size() && raw[index].contains("NARROW-OK:")))
                 add("paths", at(index + 1), "path::string() narrows through the code page on Windows; use utf8() / generic_utf8()");
 
-    std::optional<std::string> lowered;  // the code in lower case, made once where a capability ignores case
-    const auto folded = [&]() -> const std::string& {
-        if (!lowered) {
-            lowered = code;
-            std::ranges::transform(*lowered, lowered->begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    // The code with its literals (comments removed), made once where a capability's signature is in literals.
+    std::optional<std::string> literal;
+    std::vector<std::string_view> literal_lines;
+    const auto with_literals = [&]() -> const std::string& {
+        if (!literal) {
+            literal = strip_comments(text, true);
+            literal_lines = lines_of(*literal);
         }
-        return *lowered;
+        return *literal;
+    };
+    std::optional<std::string> lowered, lowered_literal;  // in lower case, made once where a capability ignores case
+    const auto folded = [&](bool strings) -> const std::string& {
+        auto& made = strings ? lowered_literal : lowered;
+        if (!made) {
+            made = strings ? with_literals() : code;
+            std::ranges::transform(*made, made->begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        }
+        return *made;
     };
     for (const auto& capability : owners) {
         const auto under = [&](std::span<const std::string> prefixes) {
@@ -530,29 +553,35 @@ void check_source(std::string_view rel, std::string_view text, const Patterns& r
         };
         if (under(capability.mine) || (!capability.within.empty() && !under(capability.within))) continue;
         if (std::ranges::any_of(capability.skip, [&](const std::string& part) { return has_part(part); })) continue;
+        const std::string& searched = capability.strings ? with_literals() : code;
         if (capability.needles && std::ranges::none_of(*capability.needles, [&](const std::string& needle) {
-                return std::string_view(capability.folded ? folded() : code).contains(needle);
+                return std::string_view(capability.folded ? folded(capability.strings) : searched).contains(needle);
             }))
             continue;  // none of what a match holds: no search
-        if (!search(code, capability.expressions.front())) continue;  // one search a file; the lines only where it is
-        for (std::size_t index = 0; index < lines.size(); ++index) {
-            if (!capability.marker.empty() && index < raw.size() && raw[index].contains(capability.marker)) continue;
-            bool hit = search(lines[index], capability.expressions.front());
+        if (!search(searched, capability.expressions.front())) continue;  // one search a file; the lines only where it is
+        const auto& rows = capability.strings ? literal_lines : lines;
+        const auto known = std::ranges::find_if(capability.known, [&](const auto& entry) { return rel.starts_with(entry.first); });
+        for (std::size_t index = 0; index < rows.size(); ++index) {
+            if (index < raw.size() && ((!capability.marker.empty() && raw[index].contains(capability.marker)) || raw[index].contains(owner_marker))) continue;
+            bool hit = search(rows[index], capability.expressions.front());
             if (hit && capability.expressions.size() > 1) {
-                const std::size_t end = std::min(lines.size(), index + capability.window);
+                const std::size_t end = std::min(rows.size(), index + capability.window);
                 for (std::size_t other = 1; other < capability.expressions.size() && hit; ++other) {
                     bool any = false;
-                    for (std::size_t near = index; near < end && !any; ++near) any = search(lines[near], capability.expressions[other]);
+                    for (std::size_t near = index; near < end && !any; ++near) any = search(rows[near], capability.expressions[other]);
                     hit = any;
                 }
             }
-            if (hit) add("owner", at(index + 1), std::format("{}: {} has it; use {}", capability.name, capability.owner, capability.use));
+            if (hit)
+                add("owner", at(index + 1), std::format("{}: {} has it; use {}", capability.name, capability.owner, capability.use),
+                    known == capability.known.end() ? std::string() : known->second);
         }
     }
 
     for (const std::string& member : deterministic) {
         // A conformance suite kept as its owner's feature (src/cts/) is a test's code: what it measures runs elsewhere.
-        if (!rel.starts_with(member + "/src/") || rel.starts_with(member + "/src/cts/")) continue;
+        const std::string sources = member == "." ? "src/" : member + "/src/";
+        if (!rel.starts_with(sources) || rel.starts_with(sources + "cts/")) continue;
         for (std::size_t index = 0; index < lines.size(); ++index) {
             std::match_results<std::string_view::const_iterator> found;
             if (lines[index].contains("std::") && std::regex_search(lines[index].begin(), lines[index].end(), found, re.transcendental))
@@ -572,7 +601,7 @@ std::vector<Problem> check_sources(const fs::path& root, std::span<const Capabil
     std::vector<std::string> repositories;
     std::error_code missing;
     for (const auto& entry : fs::directory_iterator(root / "modules" / "projects", missing))
-        if (entry.is_directory()) repositories.push_back(utf8_of(entry.path().filename()));
+        if (entry.is_directory()) repositories.push_back(mcpplibs::os::fs::generic_utf8(entry.path().filename()));
     // The files are independent: shared out among the machine's threads, each its own list, joined in the files' order.
     const std::size_t workers = std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 32);
     std::vector<std::vector<Problem>> found(files.size());
@@ -583,7 +612,7 @@ std::vector<Problem> check_sources(const fs::path& root, std::span<const Capabil
             threads.emplace_back([&] {
                 for (std::size_t index = next++; index < files.size(); index = next++) {
                     const auto& rel = files[index];
-                    const auto text = read_text(root / path_of(rel));
+                    const auto text = mcpplibs::os::fs::read(root / mcpplibs::os::fs::from_utf8(rel));
                     if (text) check_source(rel, *text, patterns, owners, deterministic, systems_own(rel), repositories, found[index]);
                 }
             });
@@ -598,30 +627,61 @@ fs::path owners_file(const fs::path& root) { return root / "tools" / "lint" / "c
 // The owners' paths in this tree. `<repository>:<path>` is a path of that repository (design 2026-12-17 §5.1), found
 // here through the system's table or a repository's own root; one of a repository this tree does not hold is left out,
 // and a capability whose `within` names only such paths looks nowhere here. A path without a repository is the tree's.
+std::optional<std::string> local_path(const std::string& entry, const Workspace& workspace) {
+    const auto colon = entry.find(':');
+    if (colon == std::string::npos || entry.substr(0, colon).contains('/')) return entry;
+    std::string_view rest = std::string_view(entry).substr(colon + 1);
+    const bool directory = rest.ends_with('/');
+    if (directory) rest.remove_suffix(1);
+    const auto here = workspace.here(entry.substr(0, colon), rest);
+    if (!here) return std::nullopt;
+    if (*here == ".") return std::string();  // the tree's root: every path
+    return directory ? *here + "/" : *here;
+}
+
 std::vector<Capability> localised(std::vector<Capability> owners, const Workspace& workspace) {
-    const auto local = [&](const std::string& entry) -> std::optional<std::string> {
-        const auto colon = entry.find(':');
-        if (colon == std::string::npos || entry.substr(0, colon).contains('/')) return entry;
-        std::string_view rest = std::string_view(entry).substr(colon + 1);
-        const bool directory = rest.ends_with('/');
-        if (directory) rest.remove_suffix(1);
-        const auto here = workspace.here(entry.substr(0, colon), rest);
-        if (!here) return std::nullopt;
-        if (*here == ".") return std::string();  // the tree's root: every path
-        return directory ? *here + "/" : *here;
-    };
+    const auto local = [&](const std::string& entry) { return local_path(entry, workspace); };
     std::vector<Capability> out;
     for (auto& capability : owners) {
         std::vector<std::string> mine, within;
+        std::vector<std::pair<std::string, std::string>> known;
         for (const auto& entry : capability.mine)
             if (auto path = local(entry)) mine.push_back(std::move(*path));
         for (const auto& entry : capability.within)
             if (auto path = local(entry)) within.push_back(std::move(*path));
+        for (const auto& [entry, until] : capability.known)
+            if (auto path = local(entry)) known.emplace_back(std::move(*path), until);
         if (!capability.within.empty() && within.empty()) continue;
         capability.mine = std::move(mine);
         capability.within = std::move(within);
+        capability.known = std::move(known);
         out.push_back(std::move(capability));
     }
+    return out;
+}
+
+// What `repeated` reads of the owners' table: its `repeated.except` pairs, and its rows' signatures, by which a run
+// is named its owner.
+Repeats repeats_of(const fs::path& file, std::vector<Capability> owners, const Workspace& workspace) {
+    Repeats out;
+    if (const auto text = mcpplibs::os::fs::read(file)) {
+        const auto data = json::parse(*text, nullptr, false);
+        if (!data.is_discarded() && data.contains("repeated"))
+            for (const auto& row : data["repeated"].value("except", json::array())) {
+                const auto first = local_path(row["between"].at(0).get<std::string>(), workspace);
+                const auto second = local_path(row["between"].at(1).get<std::string>(), workspace);
+                if (first && second) out.except.emplace_back(*first, *second);
+            }
+    }
+    out.owner = [owners = std::move(owners)](std::string_view text) {
+        const std::string code = strip_comments(text), literals = strip_comments(text, true);
+        for (const Capability& capability : owners) {
+            const std::string& read = capability.strings ? literals : code;
+            if (std::ranges::all_of(capability.expressions, [&](const std::regex& expression) { return search(read, expression); }))
+                return std::format("{} is {}'s: use {}", capability.name, capability.owner, capability.use);
+        }
+        return std::string();
+    };
     return out;
 }
 
@@ -638,25 +698,25 @@ std::optional<std::vector<std::string>> needles(std::string_view pattern) {
     return all;
 }
 
-std::string strip_comments(std::string_view text) {
-    std::string out;
-    out.reserve(text.size());
+void cpp_pieces(
+    std::string_view text,
+    const std::function<void(CppPiece, std::string_view whole, std::string_view inside)>& take) {
     const std::size_t size = text.size();
-    std::size_t at = 0;
-    const auto newlines = [&](std::size_t from, std::size_t to) {
-        for (std::size_t index = from; index < to; ++index)
-            if (text[index] == '\n') out.push_back('\n');
+    std::size_t at = 0, code = 0;
+    const auto emit = [&](CppPiece kind, std::size_t end, std::string_view inside = {}) {
+        if (code < at)
+            take(CppPiece::code, text.substr(code, at - code), {});
+        take(kind, text.substr(at, end - at), inside);
+        at = code = end;
     };
     while (at < size) {
         const char c = text[at];
         if (text.substr(at).starts_with("//")) {
             const auto end = text.find('\n', at);
-            at = end == std::string_view::npos ? size : end;
+            emit(CppPiece::comment, end == std::string_view::npos ? size : end);
         } else if (text.substr(at).starts_with("/*")) {
-            auto end = text.find("*/", at + 2);
-            end = end == std::string_view::npos ? size : end + 2;
-            newlines(at, end);
-            at = end;
+            const auto end = text.find("*/", at + 2);
+            emit(CppPiece::comment, end == std::string_view::npos ? size : end + 2);
         } else if (c == 'R' && text.substr(at).starts_with("R\"") &&
                    (at == 0 || !(std::isalnum(static_cast<unsigned char>(text[at - 1])) || text[at - 1] == '_'))) {
             // A raw string literal: R"delim( … )delim"
@@ -665,27 +725,43 @@ std::string strip_comments(std::string_view text) {
             if (open != std::string_view::npos) {
                 const std::string closing = std::format("){}\"", text.substr(at + 2, open - at - 2));
                 const auto close = text.find(closing, open + 1);
-                end = close == std::string_view::npos ? size : close + closing.size();
+                if (close != std::string_view::npos)
+                    end = close + closing.size();
             }
-            out += "\"\"";
-            newlines(at, end);
-            at = end;
-        } else if (c == '"') {
+            emit(CppPiece::raw_string, end);
+        } else if (c == '"' ||
+                   (c == '\'' &&
+                    !(at > 0 && std::isalnum(static_cast<unsigned char>(text[at - 1]))))) {
+            // A string or a character literal ('"', '\''); a quote after a digit is a digit
+            // separator (1'000). One that is not closed ends at its line.
             std::size_t end = at + 1;
-            while (end < size && text[end] != '"') end += text[end] == '\\' ? 2 : 1;
-            out += "\"\"";
-            at = end + 1;
-        } else if (c == '\'' && !(at > 0 && std::isalnum(static_cast<unsigned char>(text[at - 1])))) {
-            // A character literal ('"', '\''); after a digit, a digit separator (1'000).
-            std::size_t end = at + 1;
-            while (end < size && text[end] != '\'' && text[end] != '\n') end += text[end] == '\\' ? 2 : 1;
-            out += "''";
-            at = end + 1;
+            while (end < size && text[end] != c && text[end] != '\n')
+                end += text[end] == '\\' ? 2 : 1;
+            const std::string_view inside = text.substr(at + 1, std::min(end, size) - at - 1);
+            emit(c == '"' ? CppPiece::string : CppPiece::character,
+                 std::min(end + (end < size && text[end] == c ? 1 : 0), size), inside);
         } else {
-            out.push_back(c);
             ++at;
         }
     }
+    if (code < size)
+        take(CppPiece::code, text.substr(code), {});
+}
+
+std::string strip_comments(std::string_view text, bool keep_literals) {
+    std::string out;
+    out.reserve(text.size());
+    cpp_pieces(text, [&](CppPiece kind, std::string_view whole, std::string_view) {
+        if (kind == CppPiece::code || (keep_literals && kind != CppPiece::comment))
+            out += whole;
+        else {
+            if (kind == CppPiece::string || kind == CppPiece::raw_string)
+                out += "\"\"";
+            if (kind == CppPiece::character)
+                out += "''";
+            out.append(static_cast<std::size_t>(std::ranges::count(whole, '\n')), '\n');
+        }
+    });
     return out;
 }
 
@@ -715,6 +791,7 @@ std::vector<Problem> run_with(const fs::path& root, std::span<const std::string>
             lap(part);
         };
         checked("projects", check_projects(workspace));
+        checked("members", check_members(workspace));
         checked("repositories", check_repos(workspace));
         checked("layout", check_layout(workspace));
         checked("licences", check_licences(workspace));
@@ -736,6 +813,9 @@ std::vector<Problem> run_with(const fs::path& root, std::span<const std::string>
     if (only.empty() || std::ranges::any_of(only, [](const std::string& rule) { return std::ranges::contains(source_rules, rule); }))
         std::ranges::move(check_sources(root, owners, deterministic_members(workspace), systems_own), std::back_inserter(problems));
     lap("sources");
+    if (only.empty() || std::ranges::contains(only, std::string("repeated")))
+        std::ranges::move(check_repeated(root, repeats_of(owners_file(root), owners, workspace)), std::back_inserter(problems));
+    lap("repeated");
     if (fs::exists(root / ".agents/docs/evaluation/lead.features.xdef.json"))
         for (auto& [where, what] : lead::problems(root)) problems.push_back({"lead", std::move(where), std::move(what)});
     lap("lead");
@@ -743,8 +823,8 @@ std::vector<Problem> run_with(const fs::path& root, std::span<const std::string>
     // a change to the other in the same commit (the devtools' own test holds the same; this says it before a push).
     for (const Member& member : workspace.members) {
         if (member.text.empty()) continue;
-        const fs::path directory = root / path_of(member.path);
-        const auto committed = read_text(directory / "api.omui.txt");
+        const fs::path directory = root / mcpplibs::os::fs::from_utf8(member.path);
+        const auto committed = mcpplibs::os::fs::read(directory / "api.omui.txt");
         if (!committed) continue;
         if (*committed != api::surface(directory, api::interface_globs(member.text)))
             problems.push_back({"api", member.path + "/api.omui.txt", std::format("not the package's surface now: {} api -p {} --write", run::program_name(), member.path)});
@@ -761,7 +841,7 @@ std::vector<Problem> run_with(const fs::path& root, std::span<const std::string>
         std::ranges::sort(files);
         static const std::regex keyed(R"(^( *)(- )?([A-Za-z0-9_.-]+): +(.*)$)");
         for (const fs::path& file : files) {
-            const auto text = read_text(file);
+            const auto text = mcpplibs::os::fs::read(file);
             if (!text) continue;
             int line_number = 0;
             std::optional<std::size_t> block;  // the indentation of the key whose value is a block (`run: |`): its lines are text
@@ -783,7 +863,7 @@ std::vector<Problem> run_with(const fs::path& root, std::span<const std::string>
                 if (std::string_view("'\"[{&*!").contains(value.front())) continue;
                 const std::string plain = value.substr(0, value.find(" #"));
                 if (plain.contains(": ") || plain.ends_with(':'))
-                    problems.push_back({"workflows", std::format(".github/workflows/{}:{}", utf8_of(file.filename()), line_number),
+                    problems.push_back({"workflows", std::format(".github/workflows/{}:{}", mcpplibs::os::fs::generic_utf8(file.filename()), line_number),
                                         std::format("`{}:` is written plain and holds a colon and a space: YAML ends the value there and the file does not parse — quote it or say it otherwise", found[3].str())});
             }
         }
@@ -822,6 +902,7 @@ struct Planted {
     std::string ui_kind;                              // the UI core's kind, when it is planted as one
     bool project = false;                             // a project's package that says nothing of its agent surface
     bool view_schema = false;                         // the repository's view schema, copied in
+    std::string silent;                               // a package planted without its README
 };
 
 void plant(const fs::path& root, const Planted& planted, const fs::path& owners_table) {
@@ -839,7 +920,7 @@ void plant(const fs::path& root, const Planted& planted, const fs::path& owners_
     for (const auto& [member, name] : planted.names) names[member] = name;
     const auto write = [&](const fs::path& file, std::string_view text) {
         fs::create_directories(file.parent_path(), error);
-        std::ofstream(file, std::ios::binary) << text;
+        (void)mcpplibs::os::fs::write(file, text);
     };
     std::string listed;
     for (const auto& member : members) listed += std::format("{}\"{}\"", listed.empty() ? "" : ", ", member);
@@ -856,7 +937,7 @@ void plant(const fs::path& root, const Planted& planted, const fs::path& owners_
         readmes["modules/projects"] = "[thing](thing)";
     }
     for (const auto& [directory, text] : readmes)
-        write(root / path_of(directory) / "README.md", text + "\n");
+        write(root / mcpplibs::os::fs::from_utf8(directory) / "README.md", text + "\n");
     // Every kind the repository registers, registered in the planted workspace too (data-format, D-209).
     std::string kinds;
     std::map<std::string, std::string> modules;  // a define module → its kinds, quoted
@@ -873,10 +954,10 @@ void plant(const fs::path& root, const Planted& planted, const fs::path& owners_
     std::string defined;
     for (const auto& [module, names] : modules) defined += std::format("{}\"{}\" = [{}]", defined.empty() ? "" : ", ", module, names);
     for (const auto& member : members) {
-        fs::create_directories(root / path_of(member) / "src", error);
+        fs::create_directories(root / mcpplibs::os::fs::from_utf8(member) / "src", error);
         const bool hanim = member == "modules/gfx/hanim" || member == "modules/base/hanim/core";
         const auto extra = planted.dependencies.find(member);
-        write(root / path_of(member) / "mcpp.toml",
+        write(root / mcpplibs::os::fs::from_utf8(member) / "mcpp.toml",
               std::format("[package]\n{}\nversion = \"0.1.0\"\n{}{}\n[package.metadata.openmui]\nmaturity = \"{}\"\nseparate = \"{}\"\n{}", names[member],
                           hanim ? "[build]\ncxxflags = [\"-ffp-contract=off\"]\n" : "", extra == planted.dependencies.end() ? "" : extra->second,
                           member == "modules/ui/core" ? planted.label : std::string("stable"),
@@ -884,7 +965,7 @@ void plant(const fs::path& root, const Planted& planted, const fs::path& owners_
                           member == "modules/ui/core" && !planted.ui_kind.empty() ? std::format("kind = \"{}\"\n", planted.ui_kind) : std::string())
                   + (member == "modules/ui/core" ? std::format("[package.metadata.openmui.xdef]\nkinds = {{ {} }}\nmodules = {{ {} }}\n", kinds, defined) : std::string()));
     }
-    for (const auto& [path, text] : planted.files) write(root / path_of(path), text);
+    for (const auto& [path, text] : planted.files) write(root / mcpplibs::os::fs::from_utf8(path), text);
     if (planted.view_schema) {
         fs::create_directories(root / "spec" / "schema", error);
         // The specification in the repository (a submodule), or beside it (a repository of the split).
@@ -893,23 +974,36 @@ void plant(const fs::path& root, const Planted& planted, const fs::path& owners_
                                                                                                    : repository.parent_path() / "spec" / "schema" / "view.schema.json";
         fs::copy_file(schema, root / "spec" / "schema" / "view.schema.json", fs::copy_options::overwrite_existing, error);
     }
-    if (!planted.path.empty()) write(root / path_of(planted.path), planted.text);
+    if (!planted.path.empty()) write(root / mcpplibs::os::fs::from_utf8(planted.path), planted.text);
     // Each project the case plants says who it is (D-208, evaluated, D-310): one below omui alone.
     for (const auto& child : fs::directory_iterator(root / "modules" / "projects", error)) {
-        const std::string leaf = utf8_of(child.path().filename());
-        const fs::path identity = child.path() / path_of(leaf + ".project.xdef.ts");
+        const std::string leaf = mcpplibs::os::fs::generic_utf8(child.path().filename());
+        const fs::path identity = child.path() / mcpplibs::os::fs::from_utf8(leaf + ".project.xdef.ts");
         if (fs::exists(identity, error)) continue;
         // Its packages each say their agent surface (`lint.agentSurface`), as a project's do.
         write(identity, std::format("import {{ defineProject }} from \"mlibs/define\";\nexport default defineProject({{ name: \"{}\", tier: \"foundation\", "
                                     "dependsOn: [\"mlibs\"], lint: {{ agentSurface: [\".\"] }} }});\n",
                                     leaf));
     }
+    // Every package says what it is (lint readme), but the one a case plants without.
+    std::vector<fs::path> packages;
+    for (const auto& entry : fs::recursive_directory_iterator(root, error))
+        if (entry.path().filename() == "mcpp.toml" && (entry.path().parent_path() != root || mcpplibs::os::fs::read(entry.path()).value_or("").contains("[package]")))
+            packages.push_back(entry.path().parent_path());
+    for (const auto& package : packages)
+        if (!fs::exists(package / "README.md", error) && package != root / mcpplibs::os::fs::from_utf8(planted.silent.empty() ? "-" : planted.silent))
+            write(package / "README.md", "# a package\n");
 }
 
 }  // namespace
 
 int self_test(const fs::path& repository, const fs::path& scratch, std::ostream& out) {
+    // repeated: one body of over a hundred words, standing in two files.
+    std::string twice = "module x;\nint total(int first) {\n    int sum = first;\n";
+    for (int step = 0; step < 20; ++step) twice += std::format("    sum += first * {};\n", step);
+    twice += "    return sum;\n}\n";
     std::vector<Planted> cases{
+        {.rule = "repeated", .path = "modules/ui/core/src/one.cpp", .text = twice, .files = {{"modules/gfx/hanim/src/other.cpp", twice}}},
         {"macros", "modules/base/hanim/core/src/bad.cpp", "module x;\n#define BAD 1\n"},
         {"headers", "modules/ui/core/src/util.h", "int f();\n"},
         {"naming", "modules/ui/core/src/a.cpp", "namespace mui { }\n"},
@@ -938,6 +1032,7 @@ int self_test(const fs::path& repository, const fs::path& scratch, std::ostream&
                                                              "tier: \"foundation\", dependsOn: [], lint: { deterministic: [\".\"] } });\n"}}},
         {"platform", "modules/ui/core/src/native/io.cpp", "module;\n#include <unistd.h>\nmodule x;\n"},
         {"testing", "modules/ui/core/src/t.cpp", "module x;\nimport mlibs.testing;\n"},
+        {"testing", "modules/ui/core/tests/core/t_test.cpp", "import mcpplibs.mtest;\nUTest cases{\"core\", [] {}};\n"},
         {"cmdline", "tools/x/src/main.cpp",
          "int main(int argc, char** argv) {\n    for (int i = 1; i < argc; ++i) if (std::string_view(argv[i]) == \"--json\") return 1;\n}\n"},
         {"legacy-import", "modules/ui/core/src/l.cpp", "module x;\nimport openmui.geom;\n"},
@@ -965,6 +1060,9 @@ int self_test(const fs::path& repository, const fs::path& scratch, std::ostream&
         {.rule = "layering", .dependencies = {{"spec", "[dependencies]\ncore = { path = \"../modules/ui/core\" }\n"}}, .also_unexpected = {"project-dag"}},
         {.rule = "modules", .dependencies = {{"modules/gfx/hanim", "[dependencies]\ncore = { path = \"../../ui/core\" }\n"}}},
         {.rule = "project-dag", .dependencies = {{"modules/base/hanim/core", "[dev-dependencies]\nopenlifa.openmui = { path = \"../../../../spec\" }\n"}}},
+        // two packages of one project, each needing the other for its tests
+        {.rule = "member-dag", .dependencies = {{"modules/gfx/hanim", "[dependencies]\nhanim.core = { path = \"../../base/hanim/core\" }\n"},
+                                                {"modules/base/hanim/core", "[dev-dependencies]\nhanim = { path = \"../../../gfx/hanim\" }\n"}}},
         // a project of the foundation whose part above it is reached: allowed by the project's list, refused by the tiers (D-231)
         {.rule = "project-dag", .dependencies = {{"modules/projects/thing", "[dependencies]\ntop = { path = \"top\" }\n"}},
          .also_unexpected = {"agent-surface"},
@@ -982,14 +1080,15 @@ int self_test(const fs::path& repository, const fs::path& scratch, std::ostream&
                     "layer: 0, repository: \"https://example.org/low\", dependsOn: [\"spec\"] });\n"},
                    {"modules/gfx/high.project.xdef.ts", "import { defineProject } from \"mlibs/define\";\nexport default defineProject({ name: \"high\", tier: \"foundation\", "
                     "layer: 1, repository: \"https://example.org/high\", dependsOn: [\"low\"] });\n"}}},
-        // a repository's shape (design 2026-12-17 §4.3): a README over 100 lines, through the table
+        // a repository's shape (design 2026-12-17 §4.3): a README over 50 lines, through the table
         {.rule = "readme",
          .files = {{"system.repos.xdef.ts", "import { defineRepos } from \"mlibs/devtools\";\nexport default defineRepos({ shared: [], external: { spec: \"https://example.org/spec\" }, "
                     "repos: [{ name: \"lone\", paths: { \"\": \"\" } }] });\n"},
                    {"lone.project.xdef.ts", "import { defineProject } from \"mlibs/define\";\nexport default defineProject({ name: \"lone\", tier: \"foundation\", "
                     "layer: 0, summary: \"One sentence.\", repository: \"https://example.org/lone\", dependsOn: [\"spec\"] });\n"},
-                   {"README.md", "# lone\n\nOne sentence.\n" + std::string(100, '\n')},
+                   {"README.md", "# lone\n\nOne sentence.\n" + std::string(50, '\n')},
                    {"README.zh.md", "# lone\n"}, {"AGENTS.md", "# AGENTS.md\n"}, {"STATUS.md", "# STATUS\n"}}},
+        {.rule = "readme", .silent = "modules/gfx/hanim"},  // a package that does not say what it is
         // a repository of its own without its licence
         {.rule = "root-shape",
          .also_unexpected = {"agent-surface", "packages", "project-dag"},
@@ -1022,6 +1121,7 @@ int self_test(const fs::path& repository, const fs::path& scratch, std::ostream&
         {"data-format", "modules/ui/core/x.stray.xdef.json", "{}\n"},
         {"typescript", "modules/ui/core/contract/x.contract.omui.toml", "[contract.x]\nrole = \"button\"\n"},
         {"ops", "modules/ui/core/src/o.cpp", "module x;\nconstexpr auto op = meng::agent::control::Operation{\"ui.wipe\", openas::Effect::irreversible};\n"},
+        {"schema", "modules/ui/core/parts.schema.xdef.ts", "export default { components: 3 };\n"},
         {.rule = "documents", .path = "examples/x/ui/bad.view.xdef.json", .text = R"({"omui": "0.1", "view": {"root": {"typ": "text"}}})", .view_schema = true},
         {"matter", "modules/ui/core/x.matter.xdef.json",
          R"({"$format": "matter@1", "matter": {"materials": {"wood": {}, "ash": {}}, "laws": [{"when": "material == wood && temperature >= 500", "become": "burnt"}]}})"},

@@ -9,7 +9,7 @@ namespace {
 std::vector<std::uint8_t> bytes_of(std::string_view text) { return {text.begin(), text.end()}; }
 }  // namespace
 
-UTest cases{"apart", [] {
+static UTest cases{"apart", [] {
     "two marked regions among other data, each found with its kind and its place"_test = [] {
         const std::string first = mlibs::apart::mark("wgsl", 5) + "fn a;";
         const std::string second = mlibs::apart::mark("essl", 3) + "x;y";
@@ -20,6 +20,14 @@ UTest cases{"apart", [] {
         expect(eq(found[0].kind, std::string("wgsl")) && eq(found[0].mark, std::size_t{6}) && eq(data.substr(found[0].at, found[0].length), std::string("fn a;")));
         expect(eq(found[1].kind, std::string("essl")) && eq(data.substr(found[1].at, found[1].length), std::string("x;y")));
         expect(eq(found[1].mark, first.size() + 12));
+    };
+    "a mark at the data's start is found without its first NUL, which memory packing leaves in the zeros before"_test = [] {
+        const std::string data = (mlibs::apart::mark("data", 4) + "text").substr(1) + mlibs::apart::mark("wgsl", 1) + "w";
+        const auto found = mlibs::apart::regions(bytes_of(data));
+        expect(eq(found.size(), std::size_t{2}));
+        if (found.size() != 2) return;
+        expect(eq(found[0].kind, std::string("data")) && eq(found[0].mark, std::size_t{0}) && eq(data.substr(found[0].at, found[0].length), std::string("text")));
+        expect(eq(found[1].kind, std::string("wgsl")));
     };
     "a mark's bytes are its prefix, its kind and its length, each ended by a NUL"_test = [] {
         expect(eq(mlibs::apart::mark("wgsl", 1234), std::string("\0omui.apart\0wgsl\0" "1234\0", 22)));

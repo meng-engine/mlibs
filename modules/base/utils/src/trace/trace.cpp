@@ -1,6 +1,8 @@
 module mlibs.trace.api;
 
 import std;
+import mlibs.stats;
+import mlibs.quote;
 
 namespace mlibs::trace {
 
@@ -57,22 +59,6 @@ Buffer* buffer_for_this_thread() {
     l.buffer = std::move(b);
     l.generation = g;
     return l.buffer.get();
-}
-
-std::string json_string(std::string_view s) {
-    std::string out = "\"";
-    for (char c : s) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20) out += std::format("\\u{:04x}", static_cast<unsigned>(c));
-                else out += c;
-        }
-    }
-    return out + "\"";
 }
 
 Trace collect(bool end) {
@@ -153,22 +139,22 @@ std::string Trace::chrome_json() const {
         out += e;
     };
     for (const auto& [id, name] : threads)
-        add(std::format("{{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":1,\"tid\":{},\"args\":{{\"name\":{}}}}}", id, json_string(name)));
+        add(std::format("{{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":1,\"tid\":{},\"args\":{{\"name\":{}}}}}", id, mlibs::quote::json(name)));
     for (const Event& e : events) {
         const double us = static_cast<double>(e.ns) / 1000.0;
         switch (e.kind) {
             case Kind::begin:
             case Kind::end:
-                add(std::format("{{\"name\":{},\"cat\":{},\"ph\":\"{}\",\"ts\":{},\"pid\":1,\"tid\":{}}}", json_string(e.name),
-                                json_string(e.category), e.kind == Kind::begin ? "B" : "E", us, e.thread));
+                add(std::format("{{\"name\":{},\"cat\":{},\"ph\":\"{}\",\"ts\":{},\"pid\":1,\"tid\":{}}}", mlibs::quote::json(e.name),
+                                mlibs::quote::json(e.category), e.kind == Kind::begin ? "B" : "E", us, e.thread));
                 break;
             case Kind::counter:
                 add(std::format("{{\"name\":{},\"cat\":{},\"ph\":\"C\",\"ts\":{},\"pid\":1,\"tid\":{},\"args\":{{\"value\":{}}}}}",
-                                json_string(e.name), json_string(e.category), us, e.thread, e.value));
+                                mlibs::quote::json(e.name), mlibs::quote::json(e.category), us, e.thread, e.value));
                 break;
             case Kind::mark:
-                add(std::format("{{\"name\":{},\"cat\":{},\"ph\":\"i\",\"s\":\"t\",\"ts\":{},\"pid\":1,\"tid\":{}{}}}", json_string(e.name),
-                                json_string(e.category), us, e.thread,
+                add(std::format("{{\"name\":{},\"cat\":{},\"ph\":\"i\",\"s\":\"t\",\"ts\":{},\"pid\":1,\"tid\":{}{}}}", mlibs::quote::json(e.name),
+                                mlibs::quote::json(e.category), us, e.thread,
                                 e.value != 0 ? std::format(",\"args\":{{\"fact\":{}}}", static_cast<std::uint64_t>(e.value)) : std::string()));
                 break;
         }
@@ -200,13 +186,9 @@ std::vector<Stat> Trace::summary() const {
         s.count = ds.size();
         for (double d : ds) s.total_ms += d;
         s.mean_ms = s.total_ms / static_cast<double>(ds.size());
-        auto pct = [&](double p) {
-            const std::size_t rank = static_cast<std::size_t>(std::ceil(p / 100.0 * static_cast<double>(ds.size())));
-            return ds[std::clamp<std::size_t>(rank, 1, ds.size()) - 1];
-        };
-        s.p50_ms = pct(50);
-        s.p95_ms = pct(95);
-        s.p99_ms = pct(99);
+        s.p50_ms = stats::quantile(ds, 0.5);
+        s.p95_ms = stats::quantile(ds, 0.95);
+        s.p99_ms = stats::quantile(ds, 0.99);
         s.max_ms = ds.back();
         out.push_back(std::move(s));
     }

@@ -2,6 +2,7 @@
 import std;
 import mlibs.markdown;
 import mcpplibs.mtest;
+import mlibs.testing;
 
 using namespace mcpplibs::mtest;
 namespace md = mlibs::markdown;
@@ -169,5 +170,24 @@ UTest cases{"markdown", [] {
         expect(same) << "differs: " + first_different;
         expect(written_back) << "written as Markdown and read again, differs: " + first_unwritten;
         expect(md::parse("# A\n\ntext\n").root.hash != 0) << "parse still hashes its blocks";
+    };
+
+    "nested without end: quotes, lists, emphasis, brackets and HTML's elements are read or cut off, not run out of stack"_test = [] {
+        const auto times = [](std::string_view piece, int count) {
+            std::string out;
+            for (int n = 0; n < count; ++n) out += piece;
+            return out;
+        };
+        std::string lists;
+        for (int level = 0; level < 400; ++level) lists += times("  ", level) + "- a\n";
+        for (const std::string& source : {times("> ", 20000) + "x\n", lists, times("*", 50000) + "x" + times("*", 50000), times("[", 50000) + "x" + times("](y)", 50000), times("`", 50001)}) {
+            expect(mlibs::testing::on_a_thread([&] {
+                const auto document = md::parse(source);
+                return !md::to_html(document).empty() && md::parse(md::to_markdown(document)).complete;
+            })) << source.substr(0, 20);
+        }
+        for (const std::string& html : {times("<div>", 50000) + "x" + times("</div>", 50000), times("<blockquote>", 20000) + "x", times("<ul><li>", 20000) + "x", times("<b><i>", 20000) + "x"}) {
+            expect(mlibs::testing::on_a_thread([&] { return !md::to_markdown(md::from_html(html)).empty(); })) << html.substr(0, 20);
+        }
     };
 }};

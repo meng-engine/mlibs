@@ -20,6 +20,8 @@ class Catalog {
 public:
     // A key's message; an error says the key and what is wrong.
     std::expected<void, std::string> add(std::string_view key, std::string_view source);
+    // Another's messages put beside these; a key both have is the other's from now on.
+    void add(Catalog other);
     [[nodiscard]] const Message* find(std::string_view key) const noexcept;
     [[nodiscard]] std::size_t size() const noexcept { return messages_.size(); }
     [[nodiscard]] std::vector<std::string> keys() const;
@@ -31,7 +33,7 @@ private:
 // A catalog's JSON — what a `*.messages.xdef.ts` evaluates to,
 // `{"messages": {…}}`: keys whose values are messages, or objects of them
 // (`{ inbox: { count: "…" } }` is `inbox.count`); every problem, located.
-[[nodiscard]] std::expected<Catalog, std::vector<Diagnostic>> read_messages(std::string_view json, std::string_view file = "messages.xdef.json");
+[[nodiscard]] std::expected<Catalog, std::vector<mlibs::json::Problem>> read_messages(std::string_view json, std::string_view file = "messages.xdef.json");
 
 // What a catalog says that its reference does not (keys missing or extra,
 // variables a translation drops or adds), for `omui-gen i18n --check`.

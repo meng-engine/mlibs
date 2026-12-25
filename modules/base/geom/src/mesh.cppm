@@ -24,6 +24,15 @@ using mlibs::math::Vec2;
 using mlibs::math::Vec4;
 using mlibs::math::Mat4;
 
+// A morph target (glTF's): how far it moves each position, normal and tangent at a weight of 1 — each none, or
+// one a position (a tangent's direction alone: its handedness stays). A renderer that is given the targets'
+// weights adds them (mrender.mesh's `morph`).
+struct MorphTarget {
+    std::vector<Vec3> positions;
+    std::vector<Vec3> normals;
+    std::vector<Vec3> tangents;
+};
+
 struct Mesh {
     std::vector<Vec3> positions;
     std::vector<Vec3> normals;    // none, or one a position
@@ -40,16 +49,19 @@ struct Mesh {
     // matrices bends the positions, normals and tangents by them (mrender.mesh's `bend`).
     std::vector<std::array<std::uint16_t, 4>> joints;
     std::vector<Vec4>                         weights;
+    // What it can be morphed into, in the order a set of weights counts them (glTF's `targets`).
+    std::vector<MorphTarget> targets;
     std::vector<std::uint32_t> indices;  // three a triangle
     [[nodiscard]] std::size_t triangles() const noexcept { return indices.size() / 3; }
 };
-// What is wrong with a mesh, or nothing: its attributes one a position or absent, its indices three a triangle and
-// each naming a position, every number a number.
+// What is wrong with a mesh, or nothing: its attributes one a position or absent (its targets' too), its indices
+// three a triangle and each naming a position, every number a number.
 [[nodiscard]] std::expected<void, std::string> check(const Mesh& mesh);
 // `from` put into `into` at `place`: its positions moved, its normals turned as a surface is (the inverse's
-// transpose), its tangents' directions turned, everything else as it is, its triangles after `into`'s. A level of
-// parts made one mesh. Refused (and `into` unchanged) where one has a kind of corner data the other has not (an
-// empty `into` takes `from`'s kinds), or `place` cannot be undone.
+// transpose), its tangents' directions turned, its targets' moves turned as what they move, everything else as it
+// is, its triangles after `into`'s. A level of parts made one mesh. Refused (and `into` unchanged) where one has a
+// kind of corner data the other has not or another number of targets (an empty `into` takes `from`'s kinds), or
+// `place` cannot be undone.
 [[nodiscard]] std::expected<void, std::string> append(Mesh& into, const Mesh& from, const Mat4& place);
 [[nodiscard]] Box3 bounds(const Mesh& mesh) noexcept;
 // Normals from the triangles: each position's the sum of its triangles' (so weighted by their area), of length 1.
@@ -69,6 +81,10 @@ struct Cluster {
     float error = 0;
     float parent_error = std::numeric_limits<float>::infinity();
     std::uint32_t level = 0;
+    // Which part of what the mesh was made from its triangles are of (a face of a solid, an end of a post): a number the
+    // maker gives and alone knows the meaning of. What is under a pointer is told by it, not by a triangle that another
+    // view would not have. A cluster is of one part.
+    std::uint32_t part = 0;
 };
 struct ClusteredMesh {
     static constexpr std::uint32_t version = 1;
@@ -84,12 +100,25 @@ struct ClusteredMesh {
     return mlibs::math::dot(to, cluster.cone_axis) >= (cluster.cone_cutoff + cluster.bounds.radius / distance) * distance;
 }
 inline constexpr std::uint32_t most_cluster_triangles = 124;
+// The part a triangle of the mesh is of (its cluster's).
+[[nodiscard]] inline std::uint32_t part_of(const ClusteredMesh& mesh, std::uint32_t triangle) noexcept {
+    const auto after = std::ranges::upper_bound(mesh.clusters, triangle * 3, {}, &Cluster::first_index);
+    return after == mesh.clusters.begin() ? 0 : std::prev(after)->part;
+}
+// Every part its clusters are of, once, in the order of their numbers.
+[[nodiscard]] std::vector<std::uint32_t> parts_of(const ClusteredMesh& mesh);
+// For each corner the first at its place: a mesh whose faces have corners of their own (a box's, for its normals) joined.
+[[nodiscard]] std::vector<std::uint32_t> places_of(const Mesh& mesh);
+// The rim of some of its triangles: the sides they have with none of themselves, end to end, each closed one's first corner
+// not said again at its end. Of a part's triangles it is where the part ends; of those that face an eye, the outline the eye
+// sees — both from the mesh itself, so as exact as it is. `places`: `places_of` it; `chosen`: a byte for each triangle.
+[[nodiscard]] std::vector<std::vector<std::uint32_t>> rims_of(const Mesh& mesh, std::span<const std::uint32_t> places, std::span<const std::uint8_t> chosen);
 // The mesh in clusters of at most `triangles` triangles each, in the order its triangles are in. Refused where
 // `check` refuses it, or `triangles` is 0.
 [[nodiscard]] std::expected<ClusteredMesh, std::string> clustered(Mesh mesh, std::uint32_t triangles = most_cluster_triangles);
 // Each cluster's bounds and cone worked out again from where its triangles are now, as `clustered` works them out:
-// after its positions have moved (a skin bent them) and its triangles have not. `corners` is room it reuses.
-void refit(ClusteredMesh& mesh, std::vector<Vec3>& corners);
+// after its positions have moved (a skin bent them) and its triangles have not. `normals` is room it reuses.
+void refit(ClusteredMesh& mesh, std::vector<Vec3>& normals);
 // The mesh in clusters of the sizes given, in the order its triangles are in: `runs[n]` triangles are cluster n.
 // For an optimiser that has put the triangles of a cluster together (meshlets: `mrender.asset`'s `optimised`);
 // the bounds and the cone are worked out here as above, so a cluster is the same thing whoever cut it. Refused
@@ -110,5 +139,9 @@ void refit(ClusteredMesh& mesh, std::vector<Vec3>& corners);
 // back facing down), normals from the triangles. A height that is not finite is 0 there.
 [[nodiscard]] Mesh surface(const std::function<float(float x, float z)>& height, Vec2 x_range, Vec2 z_range, std::uint32_t across = 32,
                            std::uint32_t along = 32);
+
+// The space a closed mesh holds (by its triangles: the sum of the tetrahedra they make with the origin). Of one that is
+// not closed, or faces inward: not a volume.
+[[nodiscard]] double volume(const Mesh& mesh) noexcept;
 
 }  // namespace mlibs::geom

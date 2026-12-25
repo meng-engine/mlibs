@@ -2,13 +2,19 @@
 export import mlibs.math.api;
 == mlibs.math.api
 export import :det;
+export import :integer;
 export import :random;
 export import :noise;
 export import :color;
 export import :vector;
 export import :linear;
+export import :polar;
 == mlibs.math.api:color
 namespace mlibs::math::color {
+  [[nodiscard]] double linear_of_display(double value) noexcept;
+  [[nodiscard]] double display_of_linear(double light) noexcept;
+  [[nodiscard]] float linear_of_byte(std::uint8_t byte) noexcept;
+  [[nodiscard]] std::uint8_t byte_of_linear(double light) noexcept;
   [[nodiscard]] inline double relative_luminance(double r, double g, double b) noexcept;
   [[nodiscard]] inline constexpr double contrast_ratio(double a, double b) noexcept;
   struct Tint {
@@ -43,6 +49,7 @@ namespace mlibs::math::det {
   [[nodiscard]] double log(double x) noexcept;
   [[nodiscard]] double sin(double x) noexcept;
   [[nodiscard]] double cos(double x) noexcept;
+  [[nodiscard]] std::pair<double, double> cos_sin_of_turn(double share) noexcept;
   [[nodiscard]] double atan(double x) noexcept;
   [[nodiscard]] double atan2(double y, double x) noexcept;
   [[nodiscard]] double asin(double x) noexcept;
@@ -54,6 +61,10 @@ namespace mlibs::math::det {
   [[nodiscard]] constexpr double abs(double x) noexcept;
   [[nodiscard]] constexpr double clamp(double x, double lo, double hi) noexcept;
   [[nodiscard]] constexpr double mix(double a, double b, double t) noexcept;
+}
+== mlibs.math.api:integer
+namespace mlibs::math {
+  [[nodiscard]] constexpr std::int64_t floor_div(std::int64_t a, std::int64_t b) noexcept;
 }
 == mlibs.math.api:linear
 namespace mlibs::math {
@@ -71,6 +82,27 @@ namespace mlibs::math {
   [[nodiscard]] inline float length(Vec3 vector) noexcept;
   [[nodiscard]] inline Vec3 normalized(Vec3 vector) noexcept;
   [[nodiscard]] constexpr Vec3 mix(Vec3 from, Vec3 to, float share) noexcept;
+  struct Vec2d {
+    double x = 0, y = 0;
+    friend constexpr bool operator==(const Vec2d& one, const Vec2d& other) noexcept;
+    friend constexpr Vec2d operator+(Vec2d one, Vec2d other) noexcept;
+    friend constexpr Vec2d operator-(Vec2d one, Vec2d other) noexcept;
+    friend constexpr Vec2d operator*(Vec2d vector, double scale) noexcept;
+  };
+  struct Vec3d {
+    double x = 0, y = 0, z = 0;
+    friend constexpr bool operator==(const Vec3d& one, const Vec3d& other) noexcept;
+    friend constexpr Vec3d operator+(Vec3d one, Vec3d other) noexcept;
+    friend constexpr Vec3d operator-(Vec3d one, Vec3d other) noexcept;
+    friend constexpr Vec3d operator*(Vec3d vector, double scale) noexcept;
+  };
+  [[nodiscard]] constexpr double dot(Vec2d one, Vec2d other) noexcept;
+  [[nodiscard]] constexpr double cross(Vec2d one, Vec2d other) noexcept;
+  [[nodiscard]] constexpr Vec2d mix(Vec2d from, Vec2d to, double share) noexcept;
+  [[nodiscard]] constexpr double dot(Vec3d one, Vec3d other) noexcept;
+  [[nodiscard]] constexpr Vec3d cross(Vec3d one, Vec3d other) noexcept;
+  [[nodiscard]] constexpr Vec3d widened(Vec3 vector) noexcept;
+  [[nodiscard]] constexpr Vec3 narrowed(Vec3d vector) noexcept;
   struct Vec4 {
     float x = 0, y = 0, z = 0, w = 0;
     constexpr Vec4() noexcept = default;
@@ -89,10 +121,12 @@ namespace mlibs::math {
   [[nodiscard]] constexpr float dot(const Quat& one, const Quat& other) noexcept;
   [[nodiscard]] inline Quat normalized(const Quat& rotation) noexcept;
   [[nodiscard]] constexpr Vec3 rotate(const Quat& rotation, Vec3 vector) noexcept;
+  template <std::same_as<Vec3d> Wide> [[nodiscard]] constexpr Vec3d rotate(const Quat& rotation, Wide vector) noexcept;
   [[nodiscard]] inline Quat mix(const Quat& from, const Quat& to, float share) noexcept;
   [[nodiscard]] constexpr Quat aligned(const Quat& rotation, const Quat& toward) noexcept;
   [[nodiscard]] Quat slerp(const Quat& from, const Quat& to, float share) noexcept;
   [[nodiscard]] float angle_between(const Quat& from, const Quat& to) noexcept;
+  [[nodiscard]] Quat between(Vec3 from, Vec3 to) noexcept;
   [[nodiscard]] Vec3 log(const Quat& rotation) noexcept;
   [[nodiscard]] Quat exp(Vec3 half_turn) noexcept;
   [[nodiscard]] Vec3 turn_of_change(Vec3 rotation_vector, Vec3 change) noexcept;
@@ -143,6 +177,18 @@ namespace mlibs::math {
   }
   [[nodiscard]] inline NoiseSample gradient_noise(double x, double y, std::uint64_t seed) noexcept;
   [[nodiscard]] inline std::array<double, 2> curl_noise(double x, double y, std::uint64_t seed) noexcept;
+}
+== mlibs.math.api:polar
+namespace mlibs::math {
+  struct Polar {
+    double angle = 0;
+    double sx = 1, sy = 1;
+    double shear = 0;
+    bool reflected = false;
+  };
+  [[nodiscard]] Polar polar(double a, double b, double c, double d) noexcept;
+  [[nodiscard]] std::array<double, 4> compose(const Polar& polar) noexcept;
+  [[nodiscard]] Polar interpolate(const Polar& from, const Polar& to, double t, int turns = 0) noexcept;
 }
 == mlibs.math.api:random
 namespace mlibs::math {

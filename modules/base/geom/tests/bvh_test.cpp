@@ -39,6 +39,44 @@ std::uint64_t bits(const geom::Bvh& tree) {
 }  // namespace
 
 static UTest cases{"geom.bvh", [] {
+    "a tree refitted over things that moved holds them where they are, and is met as a tree made again is; one of other things it is not"_test = [] {
+        auto boxes = scattered(1000, 7);
+        geom::Bvh tree = geom::bvh_of(boxes);
+        const std::uint64_t before = bits(tree);
+        expect(geom::refit(tree, boxes) && eq(bits(tree), before)) << "nothing moved: the same tree";
+        const auto moved = scattered(1000, 8);
+        for (std::size_t index = 0; index < boxes.size(); ++index) {
+            const Vec3 by = (moved[index].low - Vec3{50, 50, 50}) * 0.05f;
+            boxes[index] = {boxes[index].low + by, boxes[index].high + by};
+        }
+        expect(geom::refit(tree, boxes));
+        const auto held = geom::check(tree, boxes);
+        expect(held.has_value()) << (held ? "" : held.error());
+        const geom::Bvh again = geom::bvh_of(boxes);
+        math::SplitMix64 random{5};
+        for (int asked = 0; asked < 200; ++asked) {
+            const Vec3 from{unit(random) * 100.0f, unit(random) * 100.0f, unit(random) * 100.0f};
+            const geom::Box3 region{from, from + Vec3{4, 4, 4}};
+            std::vector<std::uint32_t> one, other;
+            geom::each_within(tree, region, [&](std::uint32_t thing) { if (geom::overlap(boxes[thing], region)) one.push_back(thing); return true; });
+            geom::each_within(again, region, [&](std::uint32_t thing) { if (geom::overlap(boxes[thing], region)) other.push_back(thing); return true; });
+            std::ranges::sort(one), std::ranges::sort(other);
+            expect(one == other);
+        }
+        // A mesh's: its corners moved, the ray that met the ball where it was meets it where it is.
+        geom::Mesh ball = geom::sphere(1.0f, 32, 16);
+        geom::Bvh of_ball = geom::bvh_of(ball);
+        for (Vec3& corner : ball.positions) corner = corner * 1.5f + Vec3{3, 0, 0};
+        expect(geom::refit(of_ball, ball));
+        const auto met = geom::meet({.from = {3, 0, 10}, .along = {0, 0, -1}}, ball, of_ball);
+        expect(met.has_value() && lt(std::abs(met->distance - 8.5f), 0.02f)) << (met ? met->distance : -1.0f);
+        // Not a tree of so many things: left as it was.
+        const std::uint64_t kept = bits(tree);
+        expect(!geom::refit(tree, std::span(boxes).first(999)) && eq(bits(tree), kept));
+        geom::Bvh none;
+        expect(!geom::refit(none, boxes));
+    };
+
     "a tree made a part at a time is the tree made at once, node for node, however the parts are cut"_test = [] {
         const auto boxes = scattered(1000, 7);
         const geom::Bvh whole = geom::bvh_of(boxes);
@@ -138,6 +176,18 @@ static UTest cases{"geom.bvh", [] {
         }
         std::println("300 rays: {} met something; {} boxes asked of {} (asking all)", hits, asked_all, 300 * boxes.size());
         expect(gt(hits, 30u) && lt(asked_all, 300 * boxes.size() / 8));
+        // Whether anything is met: the same as whether something is first, however far is asked.
+        std::size_t blocks = 0;
+        for (int query = 0; query < 600; ++query) {
+            const Vec3 from{unit(random) * 100.0f, unit(random) * 100.0f, unit(random) * 100.0f};
+            const geom::Ray ray{from, math::normalized(Vec3{unit(random) - 0.5f, unit(random) - 0.5f, unit(random) - 0.5f})};
+            const float farthest = query % 2 ? std::numeric_limits<float>::max() : unit(random) * 60.0f;
+            const auto meets = [&](std::uint32_t item) { return geom::meet(ray, boxes[item]); };
+            const bool is = geom::blocked(tree, ray, meets, farthest);
+            expect(eq(is, geom::nearest(tree, ray, meets, farthest).has_value())) << "ray" << query;
+            blocks += is;
+        }
+        expect(gt(blocks, 30u)) << blocks;
         // No further than asked.
         const Vec3 target = boxes[1].centre();
         const geom::Ray along{{-10, target.y, target.z}, {1, 0, 0}};
@@ -145,6 +195,66 @@ static UTest cases{"geom.bvh", [] {
         expect(fatal(far.has_value()));
         expect(!geom::nearest(tree, along, [&](std::uint32_t item) { return geom::meet(along, boxes[item]); }, far->distance * 0.5f).has_value());
     };
+    "the walk asks the same things in the same order as one that tests a box at a time"_test = [] {
+        // The walk `nearest` makes, a box at a time with `meet`: the library tests a node's two children at once.
+        const auto by_one = [](const geom::Bvh& tree, const geom::Ray& ray, const auto& meets) {
+            std::vector<std::uint32_t> asked;
+            std::optional<geom::RayHit> best;
+            std::vector<std::pair<std::uint32_t, float>> stack;
+            if (const auto root = geom::meet(ray, tree.nodes[0].bounds)) stack.emplace_back(0, *root);
+            while (!stack.empty()) {
+                const auto [at, entry] = stack.back();
+                stack.pop_back();
+                if (best && entry > best->distance) continue;
+                const geom::Bvh::Node& node = tree.nodes[at];
+                if (node.count) {
+                    for (std::uint32_t index = node.first; index < node.first + node.count; ++index) {
+                        const std::uint32_t item = tree.order[index];
+                        asked.push_back(item);
+                        const auto distance = meets(item);
+                        if (distance && (!best || *distance < best->distance || (*distance == best->distance && item < best->item))) best = geom::RayHit{item, *distance};
+                    }
+                    continue;
+                }
+                const auto first = geom::meet(ray, tree.nodes[node.first].bounds), second = geom::meet(ray, tree.nodes[node.first + 1].bounds);
+                if (first && second) {
+                    const bool first_nearer = *first <= *second;
+                    stack.emplace_back(first_nearer ? node.first + 1 : node.first, first_nearer ? *second : *first);
+                    stack.emplace_back(first_nearer ? node.first : node.first + 1, first_nearer ? *first : *second);
+                } else if (first) {
+                    stack.emplace_back(node.first, *first);
+                } else if (second) {
+                    stack.emplace_back(node.first + 1, *second);
+                }
+            }
+            return std::pair(asked, best);
+        };
+        auto boxes = scattered(1000, 23);
+        for (std::size_t which = 0; which < boxes.size(); which += 5) boxes[which].high.y = boxes[which].low.y;  // flat, as a wall's triangle makes them
+        const geom::Bvh tree = geom::bvh_of(boxes);
+        math::SplitMix64 random{9};
+        std::size_t differ = 0, hits = 0;
+        for (int query = 0; query < 3000; ++query) {
+            const geom::Box3& aim = boxes[static_cast<std::size_t>(query) % boxes.size()];
+            Vec3 from{unit(random) * 100.0f, unit(random) * 100.0f, unit(random) * 100.0f};
+            if (query % 3 == 0) from.y = aim.low.y;  // in a face's plane
+            Vec3 along = query % 2 ? aim.centre() - from : Vec3{unit(random) - 0.5f, unit(random) - 0.5f, unit(random) - 0.5f};
+            if (query % 7 == 0) along.y = query % 14 ? 0.0f : -0.0f;  // along the faces
+            const geom::Ray ray{from, math::normalized(along)};
+            const auto meets = [&](std::uint32_t item) { return geom::meet(ray, boxes[item]); };
+            const auto [asked, best] = by_one(tree, ray, meets);
+            std::vector<std::uint32_t> in_pairs;
+            const auto found = geom::nearest(tree, ray, [&](std::uint32_t item) {
+                in_pairs.push_back(item);
+                return meets(item);
+            });
+            differ += in_pairs != asked || found.has_value() != best.has_value() || (best && (found->item != best->item || found->distance != best->distance));
+            hits += best.has_value();
+        }
+        expect(eq(differ, std::size_t{0}));
+        expect(gt(hits, 500u)) << hits;
+    };
+
     "a ray and a mesh: a ball of radius 2 is met at its skin from outside and from within; beside it, nothing"_test = [] {
         const geom::Mesh ball = geom::sphere(2.0f, 24, 48);
         const geom::Bvh tree = geom::bvh_of(ball);
@@ -159,6 +269,7 @@ static UTest cases{"geom.bvh", [] {
         expect(fatal(within.has_value()));
         expect(lt(std::abs(within->distance - 2.0f), 0.02f)) << within->distance;
         expect(!geom::meet({{2.5f, 0, 10}, {0, 0, -1}}, ball, tree).has_value());
+        expect(geom::blocked({{0.3f, 0.2f, 10}, {0, 0, -1}}, ball, tree) && !geom::blocked({{0.3f, 0.2f, 10}, {0, 0, -1}}, ball, tree, 7.0f) && !geom::blocked({{2.5f, 0, 10}, {0, 0, -1}}, ball, tree));
         // The same as asking every triangle.
         const geom::Ray ray{{0.3f, 0.2f, 10}, {0, 0, -1}};
         std::optional<float> by_all;

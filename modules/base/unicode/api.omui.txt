@@ -9,7 +9,6 @@ namespace mlibs::unicode {
   };
   [[nodiscard]] Decoded decode(std::string_view text, std::size_t offset) noexcept;
   [[nodiscard]] std::size_t previous(std::string_view text, std::size_t offset) noexcept;
-  void append_utf8(std::string& out, char32_t cp);
   [[nodiscard]] std::u32string to_utf32(std::string_view text);
   [[nodiscard]] Lb line_class(char32_t cp) noexcept;
   [[nodiscard]] Gcb grapheme_class(char32_t cp) noexcept;
@@ -49,10 +48,12 @@ namespace mlibs::unicode::tables {
     std::array<std::uint16_t, Middle> middle;
     std::array<std::uint8_t, Leaves> leaves;
   };
-  inline constexpr Stages<2176, 3360, 10000> line{…};
-  inline constexpr Stages<2176, 3424, 8432> grapheme{…};
-  inline constexpr Stages<2176, 3008, 8448> word{…};
+  inline constexpr Stages<2176, 3872, 13504> properties{…};
   inline constexpr Stages<2176, 2080, 4144> casing{…};
+  struct Record {
+    std::uint8_t line, grapheme, word;
+  };
+  inline constexpr std::array<Record, 192> records{…};
   struct CaseRun {
     char32_t first, last;
     std::uint8_t stride;
@@ -68,4 +69,5 @@ namespace mlibs::unicode::tables {
   inline constexpr std::array<CaseSpecial, 102> full_upper{…};
   inline constexpr std::array<CaseSpecial, 28> full_lower{…};
   [[nodiscard]] constexpr std::uint8_t lookup(const auto& table, char32_t cp) noexcept;
+  [[nodiscard]] constexpr const Record& record(char32_t cp) noexcept;
 }

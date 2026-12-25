@@ -22,6 +22,11 @@ export default defineProject({
             tools: "tools",
             tests: "app",
         },
+        scripts: [
+            { pattern: "modules/base/http/src/js/*.js", kind: "platform-glue", why: "a page's WebSocket: what the browser requires in its own language (mlibs.http's Link)" },
+            { pattern: "modules/gfx/rhi/src/js/*.js", kind: "platform-glue", why: "a page's half of a device (rhi.webgpu, rhi.webgl): the wire's numbers in the browser's own language (mlibs.rhi)" },
+            { pattern: "modules/base/ts/typescript/knob.js", kind: "application", why: "\"mlibs/knob\": a module a project's TypeScript imports by name, its types beside it (D-425)" },
+        ],
         // Results that are identical bits (A-level conformance): no libm transcendental.
         deterministic: [
             "modules/base/math",
@@ -41,6 +46,11 @@ export default defineProject({
             // the solver core (D-133, D-231): the small tools alone — no UI, game, renderer, GPU, agent kernel or table;
             // what hanim's engine links (hanim's consumer probes hold hanim to that)
             { package: "mlibs.dynamics", only: ["mlibs.dynamics", "mlibs.utils"] },
+            // the state machine kernel (D-358): below every domain, the small tools and the one expression tree alone (D-398)
+            { package: "mlibs.statechart", only: ["mlibs.statechart", "mlibs.utils", "mlibs.expr"] },
+            // the Lottie format (D-359, D-377): below every engine, JSON and the small tools alone — no renderer,
+            // animation engine or text layout
+            { package: "mlibs.lottie", only: ["mlibs.lottie", "mlibs.json", "mlibs.utils"] },
         ],
     },
 });

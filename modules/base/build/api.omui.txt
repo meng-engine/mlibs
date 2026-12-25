@@ -42,6 +42,7 @@ namespace mlibs::build {
     std::string dir;
     std::string suffix;
     std::string tag;
+    bool evaluated = false;
     bool index = false;
     bool left_out = false;
     std::string out_dir = std::string(mcpp::out_dir());
@@ -49,6 +50,14 @@ namespace mlibs::build {
   };
   [[nodiscard]] std::vector<edge> plan_embed(const embed_options& opt);
   bool embed(embed_options opt);
+  struct tree_options {
+    std::string module;
+    std::string ns;
+    std::string dir;
+    std::string name;
+    std::vector<std::string> left_out;
+  };
+  bool embed_tree(const tree_options& options);
 }
 == mlibs.build.plan
 namespace mlibs::build {

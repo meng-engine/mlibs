@@ -84,14 +84,43 @@ Bvh bvh_of(std::span<const Box3> boxes, const BvhOptions& options) {
     return build.take();
 }
 
+namespace {
+Box3 box_of(const Mesh& mesh, std::size_t triangle) noexcept {
+    Box3 box;
+    for (std::size_t corner = triangle * 3; corner < triangle * 3 + 3; ++corner)
+        if (const std::uint32_t index = mesh.indices[corner]; index < mesh.positions.size()) box.grow(mesh.positions[index]);
+    return box;
+}
+// A node's children come after it, so one pass from the last node to the first finds each under it done. `box`: a thing's.
+bool refitted(Bvh& tree, std::size_t things, const auto& box) {
+    if (tree.nodes.empty() || tree.order.size() != things || std::ranges::any_of(tree.order, [&](std::uint32_t thing) { return thing >= things; })) return false;
+    for (std::size_t index = 0; index < tree.nodes.size(); ++index) {
+        const Bvh::Node& node = tree.nodes[index];
+        if (node.count ? std::size_t{node.first} + node.count > things : node.first <= index || std::size_t{node.first} + 1 >= tree.nodes.size()) return false;
+    }
+    for (std::size_t index = tree.nodes.size(); index-- > 0;) {
+        Bvh::Node& node = tree.nodes[index];
+        Box3 bounds;
+        if (node.count)
+            for (std::uint32_t at = node.first; at < node.first + node.count; ++at) bounds.join(box(tree.order[at]));
+        else bounds.join(tree.nodes[node.first].bounds), bounds.join(tree.nodes[node.first + 1].bounds);
+        node.bounds = bounds;
+    }
+    return true;
+}
+}  // namespace
+
 Bvh bvh_of(const Mesh& mesh, const BvhOptions& options) {
     std::vector<Box3> boxes(mesh.triangles());
-    for (std::size_t triangle = 0; triangle < boxes.size(); ++triangle)
-        for (int corner = 0; corner < 3; ++corner) {
-            const std::uint32_t index = mesh.indices[triangle * 3 + static_cast<std::size_t>(corner)];
-            if (index < mesh.positions.size()) boxes[triangle].grow(mesh.positions[index]);
-        }
+    for (std::size_t triangle = 0; triangle < boxes.size(); ++triangle) boxes[triangle] = box_of(mesh, triangle);
     return bvh_of(boxes, options);
+}
+
+bool refit(Bvh& tree, std::span<const Box3> boxes) {
+    return refitted(tree, boxes.size(), [&](std::uint32_t thing) -> const Box3& { return boxes[thing]; });
+}
+bool refit(Bvh& tree, const Mesh& mesh) {
+    return refitted(tree, mesh.triangles(), [&](std::uint32_t triangle) { return box_of(mesh, triangle); });
 }
 
 std::expected<void, std::string> check(const Bvh& tree, std::span<const Box3> boxes, const BvhOptions& options) {
@@ -129,17 +158,20 @@ std::expected<void, std::string> check(const Bvh& tree, std::span<const Box3> bo
     return {};
 }
 
-std::optional<RayHit> meet(const Ray& ray, const Mesh& mesh, const Bvh& tree, float farthest) {
-    return nearest(
-        tree, ray,
-        [&](std::uint32_t triangle) -> std::optional<float> {
-            const std::size_t at = static_cast<std::size_t>(triangle) * 3;
-            if (at + 2 >= mesh.indices.size()) return std::nullopt;
-            const std::uint32_t first = mesh.indices[at], second = mesh.indices[at + 1], third = mesh.indices[at + 2];
-            if (first >= mesh.positions.size() || second >= mesh.positions.size() || third >= mesh.positions.size()) return std::nullopt;
-            return meet(ray, mesh.positions[first], mesh.positions[second], mesh.positions[third]);
-        },
-        farthest);
+namespace {
+// How far along the ray the mesh's triangle `triangle` is met, or nothing.
+[[nodiscard]] auto triangle_of(const Ray& ray, const Mesh& mesh) noexcept {
+    return [&](std::uint32_t triangle) -> std::optional<float> {
+        const std::size_t at = static_cast<std::size_t>(triangle) * 3;
+        if (at + 2 >= mesh.indices.size()) return std::nullopt;
+        const std::uint32_t first = mesh.indices[at], second = mesh.indices[at + 1], third = mesh.indices[at + 2];
+        if (first >= mesh.positions.size() || second >= mesh.positions.size() || third >= mesh.positions.size()) return std::nullopt;
+        return meet(ray, mesh.positions[first], mesh.positions[second], mesh.positions[third]);
+    };
 }
+}  // namespace
+
+std::optional<RayHit> meet(const Ray& ray, const Mesh& mesh, const Bvh& tree, float farthest) { return nearest(tree, ray, triangle_of(ray, mesh), farthest); }
+bool blocked(const Ray& ray, const Mesh& mesh, const Bvh& tree, float farthest) { return blocked(tree, ray, triangle_of(ray, mesh), farthest); }
 
 }  // namespace mlibs::geom

@@ -5,7 +5,7 @@
 # locale), log
 # (categories, sinks, invariants), trace (spans, counters, Chrome trace),
 # error and time (the global contracts' shapes, §5.2), size (where a program's
-# bytes go: sections and code by owner) and testing (the checks
+# bytes go: sections and code by owner), stats (quantiles and frames' pacing) and testing (the checks
 # every test program shares). A tool keeps its module name
 # (`import mlibs.hash;`): one that grows into its own library moves out with no
 # import changed, only the dependency key.
@@ -21,13 +21,13 @@
 namespace   = "mlibs"
 name        = "utils"
 version     = "0.1.0"
-description = "Small tools: FNV-1a and SHA-256 hashes, base64, a program's bytes by owner, HTTP framing, nearest names, versions compared, messages without a locale, logging and invariants, tracing, and the checks test programs share"
+description = "Small tools: FNV-1a and SHA-256 hashes, base64, a program's bytes by owner, nearest names, ASCII text, JSON and markup quoting, UTF-8 writing, versions compared, messages without a locale, logging and invariants, tracing, a run's quantiles and pacing, and the checks test programs share"
 license     = "Apache-2.0"
 platforms   = ["linux", "macos", "windows", "emscripten"]
 repo        = "https://github.com/meng-engine/mlibs"
 
 [package.metadata.openmui]
-primary-module = "*"  # small tools, each its own module (mlibs.base64, mlibs.http …) (D-207)
+primary-module = "*"  # small tools, each its own module (mlibs.base64, mlibs.hash …) (D-207)
 maturity = "stable"  # release plan §2.1: stable, preview or experimental (lint maturity)
 separate = "library: small domain-free tools for every package"
 kind = "module"
@@ -49,5 +49,5 @@ sources = ["src/testing/targets/threads.cppm"]
 sources = ["src/testing/targets/web.cppm"]
 
 [dev-dependencies]
-mcpplibs.mtest = "0.11.6"
-mcpplibs.os = "0.4.14"
+mcpplibs.mtest = "0.11.7"
+mcpplibs.os = "0.4.23"

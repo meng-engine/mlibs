@@ -16,6 +16,7 @@ module mlibs.ts;
 
 import std;
 import mcpplibs.os;
+import mlibs.trace.api;
 
 namespace mlibs::ts {
 
@@ -412,6 +413,7 @@ private:
         return {position_, previous_end_, blanks_.size(), writes_.size(), problems_.size(), imports_ ? imports_->size() : 0, token_, stopped_};
     }
     void restore(const State& state) {
+        if (too_deep_) return;  // read no further, whichever way it is taken
         position_ = state.position;
         previous_end_ = state.previous_end;
         blanks_.resize(state.blanks);
@@ -432,6 +434,21 @@ private:
         stopped_ = true;
         token_ = Token{Kind::end, source_.size(), source_.size(), true, false};
     }
+    // One more production inside another. A source from elsewhere may nest without end, and each level is a few calls on a
+    // thread's stack that may be 512 KB: past `most_levels` it is read no further.
+    static constexpr int most_levels = 400;
+    struct Level {
+        Stripper& stripper;
+        explicit Level(Stripper& of) : stripper(of) {
+            if (++of.levels_ <= most_levels) return;
+            of.fail("nested deeper than this reads: name a part of it");
+            of.too_deep_ = true;
+        }
+        ~Level() { --stripper.levels_; }
+        Level(const Level&) = delete;
+        Level& operator=(const Level&) = delete;
+    };
+
     void blank(std::size_t from, std::size_t to) {
         if (to > from) blanks_.emplace_back(from, to);
     }
@@ -475,6 +492,7 @@ private:
 
     // A type, from the current token to just past it (the caller blanks it).
     void type() {
+        const Level level(*this);
         if (function_type_ahead()) {
             function_type();
             return;
@@ -758,6 +776,7 @@ private:
     }
 
     void assignment(bool no_in = false, bool consequent = false) {
+        const Level level(*this);
         if (try_arrow(no_in, consequent, true)) return;
         if (is("yield")) {
             next();
@@ -804,6 +823,7 @@ private:
     }
 
     void unary() {
+        const Level level(*this);
         if (is("!") || is("~") || is("+") || is("-") || is("++") || is("--") || is("typeof") || is("void") ||
             is("delete")) {
             next();
@@ -1146,6 +1166,7 @@ private:
     }
 
     void binding() {
+        const Level level(*this);
         if (is("{"))
             object_literal();
         else if (is("["))
@@ -1319,6 +1340,7 @@ private:
     }
 
     void statement() {
+        const Level level(*this);
         const std::size_t start = token_.start;
         boundary_ = previous_end_;
         if (is("{")) {
@@ -1778,6 +1800,8 @@ private:
     std::size_t previous_end_ = 0;  // where the token before the current one ended
     Token token_;
     bool stopped_ = false;
+    bool too_deep_ = false;
+    int  levels_ = 0;
     bool in_extends_ = false;  // in the `extends` clause of a conditional type
     std::size_t boundary_ = 0;  // where the token before the current statement or member ended
     std::vector<std::pair<std::size_t, std::size_t>> blanks_;
@@ -1790,6 +1814,7 @@ private:
 }  // namespace
 
 std::expected<std::string, std::vector<TypeScriptProblem>> strip_types(std::string_view source) {
+    const mlibs::trace::Span span("ts.strip", "mlibs.ts");
     return Stripper(source).run();
 }
 
@@ -1807,10 +1832,9 @@ std::string to_text(const std::vector<TypeScriptProblem>& problems) {
 }
 
 std::expected<std::string, TsFailure> compile(const std::filesystem::path& file) {
-    std::ifstream in(mcpplibs::os::fs::extended(file), std::ios::binary);  // the long spelling on Windows: a deep file
-    if (!in) return std::unexpected(TsFailure{TsError::unreadable, {}, mcpplibs::os::fs::utf8(file)});
-    const std::string source{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    return compile_source(source, mcpplibs::os::fs::utf8(file));
+    const auto source = mcpplibs::os::fs::read(mcpplibs::os::fs::extended(file));  // the long spelling on Windows: a deep file
+    if (!source) return std::unexpected(TsFailure{TsError::unreadable, "it cannot be read", mcpplibs::os::fs::utf8(file)});
+    return compile_source(*source, mcpplibs::os::fs::utf8(file));
 }
 
 std::expected<std::string, TsFailure> compile_source(std::string_view source, std::string_view name) {

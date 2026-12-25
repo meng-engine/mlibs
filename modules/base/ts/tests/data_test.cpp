@@ -5,6 +5,7 @@
 // inside its directory, a loop that does not end stopped by its time.
 import std;
 import mcpplibs.mtest;
+import mlibs.testing;
 import mlibs.ts;
 
 using namespace mcpplibs::mtest;
@@ -96,20 +97,35 @@ export default defineContract({
 
     "data only: each problem at its JSON pointer"_test = [] {
         const auto dir = scratch("data-only");
-        const std::array<std::pair<std::string_view, std::string_view>, 6> refused{{
-            {"export default defineContract({ a: { b: () => 1 } });", "/a/b: a function is not data"},
+        const std::array<std::pair<std::string_view, std::string_view>, 7> refused{{
+            {"export default defineContract({ a: { b: Symbol(\"s\") } });", "/a/b: a symbol is not data"},
             {"export default defineContract({ list: [1, undefined] });", "/list/1: undefined is not data"},
             {"export default defineContract({ x: 0 / 0 });", "/x: NaN is not a number data holds"},
             {"const loop: any = {}; loop.self = loop; export default defineContract({ loop });", "/loop/self: the value holds itself"},
             {"export default defineContract({ when: new Map() });", "/when: a Map is not plain data"},
             {"export default { a: 1 };", "the default export is not a define…() result"},
+            {"export const first = defineContract({}), last = 3;", "its default export holds no content: what it does export is first"},
         }};
         for (const auto& [body, says] : refused) {
             const auto problem = problem_of(dir, std::format("import {{ defineContract }} from \"test/define\";\n{}\n", body));
             expect(problem.contains(says)) << std::format("{} → {}", body, problem);
         }
+        // A function is data as its source text: what it says is its reader's (a behaviour's `each`).
+        write(dir / "function.ts", "import { defineContract } from \"test/define\";\nexport default defineContract({ each(e) { e.x = e.x + 1; }, list: [(a) => a * 2] });\n");
+        const auto function = ts::evaluate(dir / "function.ts", defined());
+        expect(function && function->json == R"({"each":{"$function":"each(e) { e.x = e.x + 1; }"},"list":[{"$function":"(a) => a * 2"}]})")
+            << (function ? function->json : function.error().text());
         const auto shared = problem_of(dir, "import { defineContract } from \"test/define\";\nconst point = { x: 1 };\nexport default defineContract({ a: point, b: point });\n");
         expect(shared.empty()) << "a value used twice is data: " << shared;
+    };
+
+    "a value nested as deep as a view is, is data on a page's small stack too"_test = [] {
+        const auto dir = scratch("nested");
+        write(dir / "nested.ts", "import { defineContract } from \"test/define\";\nlet one: any = { last: true };\nfor (let level = 0; level < 32; ++level) one = { children: [one], props: { level } };\nexport default defineContract({ one });\n");
+        auto options = defined();
+        options.stack_bytes = 64 * 1024;
+        const auto read = ts::evaluate(dir / "nested.ts", options);
+        expect(read && read->json.contains("\"last\":true")) << (read ? read->json : read.error().text());
     };
 
     "the same answer every time: no clock, no random"_test = [] {
@@ -136,10 +152,28 @@ export default defineContract({
         const auto start = std::chrono::steady_clock::now();
         const auto endless = problem_of(dir, "while (true) {}\nexport default 1;", {.time = std::chrono::milliseconds(100)});
         expect(endless.contains("ran out of its time")) << endless;
+        // A call that calls itself without end, and a value nested without end: out of its stack, said, the program well.
+        const auto deep = problem_of(dir, "const down = (n: number): number => 1 + down(n + 1);\nexport default down(0);");
+        expect(deep.contains("Maximum call stack size exceeded")) << deep;
+        const auto nested = problem_of(dir, "const nested: string = \"[\".repeat(200000);\nexport default JSON.parse(nested);");
+        expect(!nested.empty()) << "a text nested deeper than a value is read";
         expect(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
         const auto thrown = problem_of(dir, "import { defineContract } from \"test/define\";\n\nthrow new Error(\"no view yet\");\n");
         expect(thrown.contains("case.ts") && thrown.contains("no view yet") && thrown.contains(":3")) << thrown;
         const auto typed = problem_of(dir, "enum E { A }\nexport default 1;");
         expect(typed.contains("case.ts:1:1: `enum` is not erasable")) << typed;
+    };
+
+    "nested without end: brackets and calls in a data module are refused, not run out of stack"_test = [] {
+        const auto times = [](std::string_view piece, int count) {
+            std::string out;
+            for (int n = 0; n < count; ++n) out += piece;
+            return out;
+        };
+        for (const std::string& source : {"export default " + times("[", 100000) + times("]", 100000) + ";", "export default " + times("(", 100000) + "1" + times(")", 100000) + ";",
+                                          std::string("const down = (n) => down(n + 1);\nexport default down(0);")}) {
+            const auto read = mlibs::testing::on_a_thread([&] { return ts::evaluate_source(source, "deep.ts"); });
+            expect(!read.has_value()) << source.substr(0, 60);
+        }
     };
 }};

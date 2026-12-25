@@ -1,8 +1,9 @@
 // The rules over the workspace's manifests (the second group moved from tools/lint/lint.py): toml,
-// members, manifest, layering, modules, determinism's flags, project-dag and layout.
+// members, manifest, layering, modules, determinism's flags, project-dag, member-dag and layout.
 module mlibs.devtools.lint;
 
 import std;
+import mcpplibs.os;
 import tomlplusplus;
 import mlibs.json;
 import mlibs.xdef;
@@ -73,8 +74,9 @@ const std::vector<Allowed>& layer_rules() {
             {"ui", with({"ui"})},
             {"host", with({"ui", "host"})},
             {"components", with({"ui", "components"})},
-            // utils: mlibs.error, the error contract every layer answers in; base: mlibs.ts, the tool kernel's TypeScript (D-209)
-            {"lang", {"utils", "base", "spec", "ui", "components", "lang"}},
+            // utils: mlibs.error, the error contract every layer answers in; base: mlibs.ts, the tool kernel's TypeScript (D-209);
+            // gfx: the define modules of the kinds an engine below owns (hanim's "hanim/define"), which omui's tools compose
+            {"lang", {"utils", "base", "gfx", "spec", "ui", "components", "lang"}},
             {"sdk", with({"ui", "host", "components", "sdk"})},
             {"game", with({"ui", "host", "components", "game", "gongfu.core", "gongfu"})},
             {"site", with({"ui", "host", "components", "lang", "sdk", "site"})},  // on omui; nothing of the game layer, which has nothing of it
@@ -107,7 +109,7 @@ struct Pending {
 constexpr std::array<Pending, 0> pending_repo_cuts{};  // SP8's three are cut
 
 struct ProjectPart {
-    std::string path;  // "modules/projects/meng/kernel/matter"
+    std::string path;  // "modules/projects/meng/modules/kernel/matter"
     std::string name;  // "meng.sim"
     std::string project;  // the identity it is of ("meng"): naming the project names its parts
     std::size_t tier = 0;  // its index in `tiers`
@@ -142,9 +144,9 @@ Projects read_projects(const Workspace& workspace) {
     for (const auto& repository : workspace.repositories)
         if (repository.root.starts_with("../") && !repository.identity.empty()) identities.push_back(repository.identity);
     // Every directory under modules/projects/ is a project and says who it is.
-    for (const auto& child : fs::directory_iterator(root / path_of(projects_root), error)) {
+    for (const auto& child : fs::directory_iterator(root / mcpplibs::os::fs::from_utf8(projects_root), error)) {
         if (!child.is_directory(error)) continue;
-        const std::string leaf = utf8_of(child.path().filename());
+        const std::string leaf = mcpplibs::os::fs::generic_utf8(child.path().filename());
         const std::string place = std::format("{}/{}", projects_root, leaf);
         if (!std::ranges::contains(identities, std::format("{}/{}.project.xdef.ts", place, leaf)))
             projects.problems.push_back({"project-dag", place, std::format("says not who it is: {}.project.xdef.ts (defineProject), D-208", leaf)});
@@ -161,7 +163,7 @@ Projects read_projects(const Workspace& workspace) {
     for (const auto& file : registry ? identities : std::vector<std::string>{}) {
         const std::string leaf = file.substr(file.rfind('/') + 1, file.size() - file.rfind('/') - 1 - std::string_view(".project.xdef.ts").size());
         const std::string place = file.contains('/') ? file.substr(0, file.rfind('/')) : ".";
-        const auto evaluated = mlibs::xdef::snapshot(root / path_of(file), *registry);
+        const auto evaluated = mlibs::xdef::snapshot(root / mcpplibs::os::fs::from_utf8(file), *registry);
         if (!evaluated) {
             projects.problems.push_back({"project-dag", file, evaluated.error().text()});
             continue;
@@ -303,23 +305,10 @@ std::string list_of(const auto& names) {
     return text + "]";
 }
 
-const toml::table* table_at(const toml::table& data, std::string_view key) {
-    const auto* node = data.get(key);
-    return node ? node->as_table() : nullptr;
-}
-
-std::string package_name(const toml::table& data) {
-    const auto* package = table_at(data, "package");
-    if (!package) return {};
-    const std::string name = package->get("name") ? package->get("name")->value_or(std::string{}) : std::string{};
-    const auto* space = package->get("namespace");
-    return space && space->value<std::string>() ? *space->value<std::string>() + "." + name : name;
-}
-
 bool has_skipped_part(const fs::path& root, std::string_view path) {
     fs::path at = root;
     for (auto part : std::views::split(path, '/')) {
-        at /= path_of(std::string_view(part.begin(), part.end()));
+        at /= mcpplibs::os::fs::from_utf8(std::string_view(part.begin(), part.end()));
         if (skipped_directory(at)) return true;
     }
     return false;
@@ -337,8 +326,8 @@ std::string checkout_of(std::string_view path) {
 std::vector<std::string> identities_in(const fs::path& root, std::string_view directory) {
     std::vector<std::string> out;
     std::error_code error;
-    for (const auto& entry : fs::directory_iterator(root / path_of(directory), error)) {
-        const std::string name = utf8_of(entry.path().filename());
+    for (const auto& entry : fs::directory_iterator(root / mcpplibs::os::fs::from_utf8(directory), error)) {
+        const std::string name = mcpplibs::os::fs::generic_utf8(entry.path().filename());
         if (name.ends_with(".project.xdef.ts") && entry.is_regular_file(error)) out.push_back(directory.empty() ? name : std::format("{}/{}", directory, name));
     }
     std::ranges::sort(out);
@@ -375,22 +364,9 @@ void read_lint(mlibs::json::Node lint, RepositoryData& data, std::vector<Problem
 }  // namespace
 
 bool skipped_directory(const fs::path& directory) {
-    const std::string name = utf8_of(directory.filename());
+    const std::string name = mcpplibs::os::fs::generic_utf8(directory.filename());
     std::error_code error;
     return std::ranges::contains(skip_dirs, std::string_view(name)) && (name != "build" || !fs::exists(directory / "mcpp.toml", error));
-}
-
-std::optional<std::string> read_text(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return std::nullopt;
-    return std::string(std::istreambuf_iterator<char>(in), {});
-}
-
-fs::path path_of(std::string_view utf8) { return fs::path(std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size())); }
-
-std::string utf8_of(const fs::path& path) {
-    const auto text = path.generic_u8string();
-    return std::string(reinterpret_cast<const char*>(text.data()), text.size());
 }
 
 Workspace Workspace::read(const fs::path& root) {
@@ -403,11 +379,11 @@ Workspace Workspace::read(const fs::path& root) {
             return std::nullopt;
         }
     };
-    const auto text = read_text(root / "mcpp.toml");
+    const auto text = mcpplibs::os::fs::read(root / "mcpp.toml");
     if (!text) return workspace;
     workspace.root_data = parse(*text, workspace.root_error);
     if (!workspace.root_data) return workspace;
-    const auto* space = table_at(*workspace.root_data, "workspace");
+    const auto* space = deps::table_at(*workspace.root_data, "workspace");
     const auto* listed = space && space->get("members") ? space->get("members")->as_array() : nullptr;
     if (!listed) return workspace;
     for (const auto& entry : *listed) {
@@ -416,16 +392,16 @@ Workspace Workspace::read(const fs::path& root) {
         std::vector<std::string> paths;
         if (pattern->ends_with("/*")) {  // a directory's children that hold a manifest
             std::error_code error;
-            const fs::path parent = root / path_of(pattern->substr(0, pattern->size() - 2));
+            const fs::path parent = root / mcpplibs::os::fs::from_utf8(pattern->substr(0, pattern->size() - 2));
             for (const auto& child : fs::directory_iterator(parent, error))
-                if (fs::exists(child.path() / "mcpp.toml")) paths.push_back(utf8_of(child.path().lexically_relative(root)));
+                if (fs::exists(child.path() / "mcpp.toml")) paths.push_back(mcpplibs::os::fs::generic_utf8(child.path().lexically_relative(root)));
             std::ranges::sort(paths);
         } else {
             paths.push_back(*pattern);
         }
         for (auto& path : paths) {
             Member member{.path = path};
-            if (auto manifest = read_text(root / path_of(path) / "mcpp.toml")) {
+            if (auto manifest = mcpplibs::os::fs::read(root / mcpplibs::os::fs::from_utf8(path) / "mcpp.toml")) {
                 member.text = std::move(*manifest);
                 member.data = parse(member.text, member.error);
             }
@@ -434,7 +410,7 @@ Workspace Workspace::read(const fs::path& root) {
     }
     // A repository whose core is its root package (mpal, magent, hanim: D-327) lists only the others in [workspace];
     // the root package is a member as mcpp builds it, so its rules (closures, layers, surfaces) hold for it too.
-    if (table_at(*workspace.root_data, "package")) {
+    if (deps::table_at(*workspace.root_data, "package")) {
         Member member{.path = ".", .text = *text};
         member.data = parse(member.text, member.error);
         workspace.members.insert(workspace.members.begin(), std::move(member));
@@ -460,7 +436,7 @@ Workspace Workspace::read(const fs::path& root) {
             const std::string path = std::move(open.back());
             open.pop_back();
             if (!seen.insert(path).second) continue;
-            auto manifest = read_text(root / path_of(path) / "mcpp.toml");
+            auto manifest = mcpplibs::os::fs::read(root / mcpplibs::os::fs::from_utf8(path) / "mcpp.toml");
             if (!manifest) continue;
             Member external{.path = path, .text = std::move(*manifest)};
             external.data = parse(external.text, external.error);
@@ -471,13 +447,13 @@ Workspace Workspace::read(const fs::path& root) {
     }
     // The repositories and what each one's identity says of its paths (`lint`).
     std::error_code error;
-    if (fs::exists(root / path_of(repos::table_file), error))
+    if (fs::exists(root / mcpplibs::os::fs::from_utf8(repos::table_file), error))
         if (auto table = repos::read(root); table && *table) workspace.table = std::move(**table);
     const auto registry = mlibs::xdef::Registry::read(root);
     const auto add = [&](std::string name, std::string directory, std::string identity) {
         RepositoryData data{.name = std::move(name), .root = std::move(directory), .identity = std::move(identity)};
         if (registry && !data.identity.empty())
-            if (const auto made = mlibs::xdef::snapshot(root / path_of(data.identity), *registry))
+            if (const auto made = mlibs::xdef::snapshot(root / mcpplibs::os::fs::from_utf8(data.identity), *registry))
                 if (const auto document = mlibs::json::Document::parse(*made, data.identity)) {
                     read_lint(document->root()["project"]["lint"], data, workspace.problems);
                     data.summary = document->root()["project"]["summary"].text().value_or("");
@@ -493,7 +469,7 @@ Workspace Workspace::read(const fs::path& root) {
         for (const auto& repository : workspace.table->repositories) {
             const auto identity = workspace.table->origin(repository.name, repository.name + ".project.xdef.ts");
             add(repository.name, workspace.table->origin(repository.name, "").value_or(""),
-                identity && fs::exists(root / path_of(*identity), error) ? *identity : std::string());
+                identity && fs::exists(root / mcpplibs::os::fs::from_utf8(*identity), error) ? *identity : std::string());
         }
     } else {
         // A repository of its own: the identity at its root. A tree that is none (a planted one): each project's below it.
@@ -572,7 +548,7 @@ std::optional<std::string> layer_of(const Workspace& workspace, std::string_view
     const Place at = workspace.place(path);
     if (at.repository && (!at.repository->layers.empty() || !at.repository->exact_layers.empty())) {
         for (const auto& [exact, layer] : at.repository->exact_layers)
-            if (at.path == exact) return layer;
+            if (at.path == exact || (exact == "." && at.path.empty())) return layer;
         if (auto layer = longest(at.path, at.repository->layers)) return layer;
     }
     // The default table, on the path in this tree with what climbs out of it taken off (the specification beside it is spec).
@@ -599,27 +575,14 @@ std::string_view within_member(std::string_view member, std::string_view file) {
 bool says_agent_surface(const Workspace& workspace, std::string_view member) {
     const Place at = workspace.place(member);
     return at.repository && std::ranges::any_of(at.repository->agent_surface, [&](const std::string& prefix) {
-               return prefix == "." || repos::within(at.path, prefix);
+               // `src` is the root package, the one package that lies there (D-468); `.` is every package of the repository.
+               return prefix == "." || (prefix == "src" && at.path.empty()) || repos::within(at.path, prefix);
            });
 }
 
-std::vector<std::pair<std::string, const toml::node*>> flatten(const toml::table& table, std::string prefix) {
-    std::vector<std::pair<std::string, const toml::node*>> out;
-    for (const auto& [key, value] : table) {
-        const std::string name = prefix + std::string(key.str());
-        const auto* inner = value.as_table();
-        if (inner && !inner->contains("path") && !inner->contains("git") && !inner->contains("version") && !inner->contains("workspace")) {
-            std::ranges::move(flatten(*inner, name + "."), std::back_inserter(out));
-            continue;
-        }
-        out.emplace_back(name, &value);
-    }
-    return out;
-}
-
 std::string resolved(std::string_view member, std::string_view relative) {
-    const fs::path joined = (path_of(member == "." ? "" : member) / path_of(relative)).lexically_normal();
-    std::string text = utf8_of(joined);
+    const fs::path joined = (mcpplibs::os::fs::from_utf8(member == "." ? "" : member) / mcpplibs::os::fs::from_utf8(relative)).lexically_normal();
+    std::string text = mcpplibs::os::fs::generic_utf8(joined);
     while (text.ends_with('/')) text.pop_back();
     if (text.empty() || text == ".") return ".";
     return text;
@@ -637,7 +600,7 @@ std::optional<std::string> dependency_at(const Workspace& workspace, std::string
         if (const auto found = mlibs::xdef::beside(workspace.root, *address, name)) {
             fs::path from = fs::absolute(workspace.root).lexically_normal();
             if (!from.has_filename()) from = from.parent_path();
-            at->second = resolved(".", utf8_of(found->lexically_relative(from)));
+            at->second = resolved(".", mcpplibs::os::fs::generic_utf8(found->lexically_relative(from)));
         }
     return at->second.empty() ? std::nullopt : std::optional(at->second);
 }
@@ -649,26 +612,27 @@ std::vector<Edge> edges_of(const Workspace& workspace, const Member& member) {
     // tree inherits from its own repository's root, which names no path of this tree.
     std::map<std::string, const toml::table*> inherited;
     if (workspace.root_data && !member.path.starts_with("../"))
-        if (const auto* space = table_at(*workspace.root_data, "workspace"))
-            if (const auto* table = table_at(*space, "dependencies"))
-                for (const auto& [name, node] : flatten(*table))
+        if (const auto* space = deps::table_at(*workspace.root_data, "workspace"))
+            if (const auto* table = deps::table_at(*space, "dependencies"))
+                for (const auto& [name, node] : deps::entries(*table))
                     if (const auto* spec = node->as_table()) inherited.emplace(name, spec);
-    std::vector<std::pair<const toml::table*, std::string_view>> tables{{table_at(*member.data, "dependencies"), ""},
-                                                                         {table_at(*member.data, "dev-dependencies"), " for its tests"},
-                                                                         {table_at(*member.data, "build-dependencies"), " to build"}};
-    if (const auto* features = table_at(*member.data, "feature-deps"))
+    std::vector<std::pair<const toml::table*, std::string_view>>
+        tables{{deps::table_at(*member.data, "dependencies"), ""},
+               {deps::table_at(*member.data, "dev-dependencies"), " for its tests"},
+               {deps::table_at(*member.data, "build-dependencies"), " to build"}};
+    if (const auto* features = deps::table_at(*member.data, "feature-deps"))
         for (const auto& [_, one] : *features) tables.emplace_back(one.as_table(), "");
-    if (const auto* targets = table_at(*member.data, "target"))
+    if (const auto* targets = deps::table_at(*member.data, "target"))
         for (const auto& [_, target] : *targets)
             if (const auto* one = target.as_table()) {
-                tables.emplace_back(table_at(*one, "dependencies"), "");
-                tables.emplace_back(table_at(*one, "dev-dependencies"), " for its tests");
-                tables.emplace_back(table_at(*one, "build-dependencies"), " to build");
+                tables.emplace_back(deps::table_at(*one, "dependencies"), "");
+                tables.emplace_back(deps::table_at(*one, "dev-dependencies"), " for its tests");
+                tables.emplace_back(deps::table_at(*one, "build-dependencies"), " to build");
             }
     const auto path_in = [](const toml::table& spec) { return spec.get("path") ? spec.get("path")->value<std::string>() : std::nullopt; };
     for (const auto& [table, what] : tables) {
         if (!table) continue;
-        for (const auto& [name, node] : flatten(*table)) {
+        for (const auto& [name, node] : deps::entries(*table)) {
             const auto* spec = node->as_table();
             if (!spec) continue;
             if (spec->get("path") || spec->get("git")) {
@@ -697,19 +661,14 @@ std::vector<Problem> check_manifests(const Workspace& workspace) {
     const auto deterministic = deterministic_members(workspace);
 
     // Every manifest under the tree is a listed member (the templates' are not packages).
-    std::error_code error;
     std::vector<std::string> manifests;
-    for (auto it = fs::recursive_directory_iterator(workspace.root, fs::directory_options::skip_permission_denied, error);
-         it != fs::recursive_directory_iterator(); it.increment(error)) {
-        if (error) break;
-        const std::string name = utf8_of(it->path().filename());
-        if (it->is_directory(error)) {
-            if (skipped_directory(it->path())) it.disable_recursion_pending();
+    for (const auto& file : every_file(workspace.root)) {
+        if (!file.ends_with("/mcpp.toml"))
             continue;
-        }
-        if (name != "mcpp.toml") continue;
-        const std::string directory = utf8_of(it->path().parent_path().lexically_relative(workspace.root));
-        if (directory == "." || listed.contains(directory) || directory.starts_with("modules/projects/omui/sdk/templates/") || has_skipped_part(workspace.root, directory))
+        const std::string directory = file.substr(0, file.rfind('/'));
+        if (listed.contains(directory) ||
+            directory.starts_with("modules/projects/omui/modules/sdk/templates/") ||
+            has_skipped_part(workspace.root, directory))
             continue;
         manifests.push_back(directory);
     }
@@ -717,7 +676,7 @@ std::vector<Problem> check_manifests(const Workspace& workspace) {
     for (const auto& directory : manifests) add("members", directory + "/mcpp.toml", "a package that is not a workspace member");
 
     for (const auto& member : workspace.members) {
-        if (member.text.empty() && !fs::exists(workspace.root / path_of(member.path) / "mcpp.toml")) {
+        if (member.text.empty() && !fs::exists(workspace.root / mcpplibs::os::fs::from_utf8(member.path) / "mcpp.toml")) {
             add("members", member.path, "listed as a member, but has no mcpp.toml");
             continue;
         }
@@ -749,14 +708,15 @@ std::vector<Problem> check_manifests(const Workspace& workspace) {
                                                      layer_of(workspace, member.path).value_or("none")));
             continue;
         }
-        std::vector<const toml::table*> tables{table_at(*member.data, "dependencies")};
-        if (const auto* targets = table_at(*member.data, "target"))
+        std::vector<const toml::table*> tables{deps::table_at(*member.data, "dependencies")};
+        if (const auto* targets = deps::table_at(*member.data, "target"))
             for (const auto& [_, target] : *targets)
-                if (const auto* one = target.as_table()) tables.push_back(table_at(*one, "dependencies"));
+                if (const auto* one = target.as_table())
+                    tables.push_back(deps::table_at(*one, "dependencies"));
         const bool any = std::ranges::contains(allowed->may, std::string_view("*"));
         for (const auto* table : tables) {
             if (!table || any) continue;
-            for (const auto& [name, node] : flatten(*table)) {
+            for (const auto& [name, node] : deps::entries(*table)) {
                 const auto* spec = node->as_table();
                 const auto at = spec ? dependency_at(workspace, member.path, name, *spec) : std::nullopt;
                 if (!at || at->empty()) continue;
@@ -770,7 +730,7 @@ std::vector<Problem> check_manifests(const Workspace& workspace) {
         }
         if (std::ranges::contains(deterministic, member.path)) {
             std::string flags;
-            if (const auto* build = table_at(*member.data, "build"))
+            if (const auto* build = deps::table_at(*member.data, "build"))
                 if (const auto* list = build->get("cxxflags") ? build->get("cxxflags")->as_array() : nullptr)
                     for (const auto& flag : *list) flags += flag.value_or(std::string{}) + " ";
             if (!flags.contains("-ffp-contract=off")) add("determinism", member.path + "/mcpp.toml", "missing -ffp-contract=off in [build] cxxflags");
@@ -779,9 +739,10 @@ std::vector<Problem> check_manifests(const Workspace& workspace) {
     // The root's table names only what a member inherits, or what it overrides for the whole graph (`override = true`).
     std::set<std::string> inherited;
     for (const auto& member : workspace.members) inherited.insert(member.inherited.begin(), member.inherited.end());
-    if (const auto* space = workspace.root_data ? table_at(*workspace.root_data, "workspace") : nullptr)
-        if (const auto* table = table_at(*space, "dependencies"))
-            for (const auto& [name, node] : flatten(*table))
+    if (const auto* space =
+            workspace.root_data ? deps::table_at(*workspace.root_data, "workspace") : nullptr)
+        if (const auto* table = deps::table_at(*space, "dependencies"))
+            for (const auto& [name, node] : deps::entries(*table))
                 if (const auto* spec = node->as_table(); !inherited.contains(name) && !(spec && spec->get("override") && spec->get("override")->value_or(false)))
                     add("manifest", "mcpp.toml", std::format("[workspace.dependencies] names {}, which no member inherits: take it out", name));
     return problems;
@@ -817,6 +778,40 @@ std::vector<Problem> check_projects(const Workspace& workspace) {
     return problems;
 }
 
+// member-dag: a package that reaches itself through its dependencies, its tests' and its build's among them. No order
+// builds such packages together, so the build tool plans each member of a selection alone and builds it apart: forty
+// packages' tests took twenty minutes to plan where eleven seconds do (2026-12-23). Each circle is said once, by its
+// shortest way round.
+std::vector<Problem> check_members(const Workspace& workspace) {
+    std::map<std::string, std::vector<Edge>> reaches;
+    for (const auto& member : workspace.members) reaches.emplace(member.path, edges_of(workspace, member));
+    std::vector<Problem> problems;
+    std::set<std::string> said;
+    for (const auto& [start, _] : reaches) {
+        if (said.contains(start)) continue;
+        std::map<std::string, std::pair<std::string, const Edge*>> through;  // a package reached: from which, by which edge
+        std::deque<std::string> open{start};
+        while (!open.empty() && !through.contains(start)) {
+            const std::string at = std::move(open.front());
+            open.pop_front();
+            for (const auto& edge : reaches.at(at))
+                if (reaches.contains(edge.dependency) && through.try_emplace(edge.dependency, at, &edge).second) open.push_back(edge.dependency);
+        }
+        if (!through.contains(start)) continue;
+        std::string way;
+        std::string at = start;
+        do {
+            const auto& [before, edge] = through.at(at);
+            way = std::format(" → {}{}", at, edge->what) + way;
+            said.insert(at);
+            at = before;
+        } while (at != start);
+        problems.push_back({"member-dag", start,
+                            std::format("reaches itself: {}{}. A test that needs a package above its own stands with that package", start, way)});
+    }
+    return problems;
+}
+
 // repo-dag (the split, design 2026-12-17 §4.1, §8: SP1). The repositories' table (`system.repos.xdef.ts`, where the
 // tree has one) puts each file in one repository: the longest prefix among the repositories' paths decides,
 // `shared` files go to all, `external` paths are another organisation's repository. A repository's identity is the
@@ -826,7 +821,7 @@ std::vector<Problem> check_projects(const Workspace& workspace) {
 namespace {
 
 // Files no repository takes: what a build writes beside the sources, and a worktree's `.git` file.
-constexpr std::array unplaced_files{std::string_view("mcpp.lock"), std::string_view(".git")};
+constexpr std::array unplaced_files{std::string_view("mcpp.lock"), std::string_view(".git"), std::string_view("xlings.toml"), std::string_view("xlings.lock")};
 
 // What the lint knows of a repository beyond the table: its identity's layer and the repositories it declares.
 struct Declared {
@@ -840,7 +835,7 @@ std::vector<Problem> check_repos(const Workspace& workspace) {
     std::vector<Problem> problems;
     const fs::path& root = workspace.root;
     std::error_code error;
-    if (!fs::exists(root / path_of(repos_table), error)) return problems;
+    if (!fs::exists(root / mcpplibs::os::fs::from_utf8(repos_table), error)) return problems;
     const auto add = [&](std::string where, std::string message) { problems.push_back({"repo-dag", std::move(where), std::move(message)}); };
     const auto registry = mlibs::xdef::Registry::read(root);
     if (!registry) {
@@ -848,7 +843,7 @@ std::vector<Problem> check_repos(const Workspace& workspace) {
         return problems;
     }
     const auto evaluate = [&](std::string_view file) -> std::optional<mlibs::json::Document> {
-        auto made = mlibs::xdef::snapshot(root / path_of(file), *registry);
+        auto made = mlibs::xdef::snapshot(root / mcpplibs::os::fs::from_utf8(file), *registry);
         if (!made) {
             add(std::string(file), made.error().text());
             return std::nullopt;
@@ -865,6 +860,7 @@ std::vector<Problem> check_repos(const Workspace& workspace) {
         add(std::string(repos_table), read.error());
         return problems;
     }
+    if (!*read) return problems;  // gone since it was looked for: a tree without one
     const repos::Table& table = **read;
     for (const auto& problem : table.problems) add(std::string(repos_table), problem);
     const auto& repositories = table.repositories;
@@ -1016,7 +1012,7 @@ std::vector<Problem> check_repos(const Workspace& workspace) {
         if (!file.ends_with(".cpp") && !file.ends_with(".cppm")) continue;
         const auto [at, landing] = place(file);
         if (at == std::string::npos || at == system) continue;
-        const auto text = read_text(root / path_of(file));
+        const auto text = mcpplibs::os::fs::read(root / mcpplibs::os::fs::from_utf8(file));
         if (!text || !text->contains("parent_path()")) continue;
         std::size_t number = 0;
         for (const auto part : std::views::split(std::string_view(*text), '\n')) {
@@ -1047,7 +1043,7 @@ std::vector<Problem> check_repos(const Workspace& workspace) {
             const std::string named_here = here->empty() ? tail.substr(1) : *here + tail;
             const std::string named_there = there->empty() ? tail.substr(1) : *there + tail;
             std::error_code missing;
-            if (!fs::exists(root / path_of(named_here), missing)) continue;
+            if (!fs::exists(root / mcpplibs::os::fs::from_utf8(named_here), missing)) continue;
             const auto [lands, exported] = place(named_here);
             if (lands == at && exported == named_there) continue;
             problems.push_back({"split", std::format("{}:{}", file, number),
@@ -1065,12 +1061,12 @@ std::vector<Problem> check_layout(const Workspace& workspace) {
     std::map<std::string, std::string> names, families;  // each member's package, and the name the packages inside it take
     for (const auto& member : workspace.members)
         if (member.data) {
-            names[member.path] = families[member.path] = package_name(*member.data);
+            names[member.path] = families[member.path] = deps::package_name(*member.data);
             // A package published under another namespace keeps its module's name for its family (sunrisepeak.hanim's
             // module is hanim: hanim.core lies inside it): its primary-module.
-            const toml::table* package = table_at(*member.data, "package");
-            const toml::table* metadata = package ? table_at(*package, "metadata") : nullptr;
-            const toml::table* openmui = metadata ? table_at(*metadata, "openmui") : nullptr;
+            const toml::table* package = deps::table_at(*member.data, "package");
+            const toml::table* metadata = package ? deps::table_at(*package, "metadata") : nullptr;
+            const toml::table* openmui = metadata ? deps::table_at(*metadata, "openmui") : nullptr;
             const std::string module = openmui && openmui->get("primary-module") ? openmui->get("primary-module")->value_or(std::string{}) : std::string{};
             if (!module.empty() && module != "*") families[member.path] = module;
         }
@@ -1086,13 +1082,14 @@ std::vector<Problem> check_layout(const Workspace& workspace) {
         const std::string last = full.substr(full.rfind('.') == std::string::npos ? 0 : full.rfind('.') + 1);
         // A project's root package is named by its identity, its directory by the project (its repository's name):
         // magent's root package is meng.agent (design 2026-12-20).
-        const bool project_root = fs::exists(workspace.root / path_of(member.path) / path_of(directory + ".project.xdef.ts"));
+        const bool project_root = fs::exists(workspace.root / mcpplibs::os::fs::from_utf8(member.path) / mcpplibs::os::fs::from_utf8(directory + ".project.xdef.ts"));
         // A program for users is named by the program people type (D-327): apps/hanim holds the package whose program
         // is hanim (sunrisepeak.hanim.studio).
         const std::string_view above = slash == std::string::npos ? std::string_view{} : std::string_view(member.path).substr(0, slash);
         const bool app = (above == "apps" || above.ends_with("/apps")) && [&] {
-            const toml::table* targets = table_at(*member.data, "targets");
-            if (!targets) return false;
+            const toml::table* targets = deps::table_at(*member.data, "targets");
+            if (!targets)
+                return false;
             for (const auto& [name, node] : *targets)
                 if (const toml::table* target = node.as_table(); target && name.str() == directory && target->get("kind") &&
                                                                   target->get("kind")->value_or(std::string{}) == "bin")
@@ -1121,7 +1118,7 @@ std::vector<Problem> check_layout(const Workspace& workspace) {
         }
     }
     for (const auto& [directory, kids] : children) {
-        const auto text = read_text(workspace.root / path_of(directory) / "README.md");
+        const auto text = mcpplibs::os::fs::read(workspace.root / mcpplibs::os::fs::from_utf8(directory) / "README.md");
         if (!text) {
             problems.push_back({"layout", directory, "a directory with packages under it has a README.md that lists them"});
             continue;

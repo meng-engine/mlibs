@@ -73,6 +73,32 @@ static UTest cases{"devtools.lead", [] {
                 << (*placed)[0].record;
     };
 
+    "a metric against the project's own other path says speedup, however large: it is no lead"_test = [] {
+        const std::string metrics = R"({"metric":[{"id":"m.gpu","project":"hanim","key":"k","field":"ms","better":"lower","ours":"hanim-gpu","competitors":["hanim-cpu"],"against":"itself"}]})";
+        const auto judged_at = [&](double cpu) {
+            std::vector<std::string> samples, skipped;
+            for (int round = 1; round <= 4; ++round) {
+                samples.push_back(std::format(R"({{"series":"hanim-gpu","round":{},"key":"k","ms":1}})", round));
+                samples.push_back(std::format(R"({{"series":"hanim-cpu","round":{},"key":"k","ms":{}}})", round, cpu));
+            }
+            const auto judged = lead::verdicts(metrics, joined(samples), "", {"2026-12-22", "here-8t", "abcdef12"}, skipped);
+            return judged && judged->size() == 1 ? judged->front().record : std::string("(no verdict)");
+        };
+        expect(judged_at(40).contains(R"("verdict":"speedup")")) << judged_at(40);
+        expect(judged_at(0.9).contains(R"("verdict":"no speedup")")) << judged_at(0.9);
+    };
+
+    "a page says when each number was measured, and which are old: more than a fortnight before the newest"_test = [] {
+        const std::string metrics = R"({"metric":[{"id":"m.old","project":"hanim","better":"lower"},{"id":"m.new","project":"hanim","better":"lower"}]})";
+        const auto row = [](std::string_view id, std::string_view date) {
+            return std::format(R"({{"kind":"metric","date":"{}","project":"hanim","metric":"{}","better":"lower","ours":{{"name":"hanim","median":1}},"best":{{"name":"x","median":2}},"ratio":2,"ci":[2,2],"verdict":"ahead"}})", date, id);
+        };
+        const auto written = lead::pages(metrics, R"({"feature":[]})", row("m.old", "2026-09-01") + "\n" + row("m.new", "2026-12-22") + "\n");
+        expect(fatal(written.has_value())) << (written ? "" : written.error());
+        const std::string& page = written->at("docs/en/lead.md");
+        expect(page.contains("| **ahead** | 2026-09-01 (old: to be measured again) |") && page.contains("| **ahead** | 2026-12-22 |")) << page;
+    };
+
     "the bootstrap interval is seeded: the same on every run, around the median"_test = [] {
         const std::vector<double> values{1.0, 1.2, 0.9, 1.1, 1.05, 0.95, 1.3, 1.0, 1.15, 0.98};
         const auto first = lead::interval(values), second = lead::interval(values);

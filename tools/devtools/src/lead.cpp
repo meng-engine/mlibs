@@ -17,28 +17,53 @@ constexpr std::array lines{"use-safely", "build-reliably", "together", "craft", 
 constexpr std::array projects{"omui", "omui.components", "hanim", "mrender", "meng", "gongfu", "oweb", "spec"};
 
 struct Words {
-    std::string_view title, intro, metrics, features, capabilities, head_metric, head_feature, head_capability, planned, pending;
+    std::string_view title, intro, metrics, features, capabilities, head_metric, head_feature, head_capability, planned, pending, not_core, old;
 };
 
 constexpr std::pair<std::string_view, Words> words[]{
     {"en",
      {"Lead: measured against the best",
       "Every metric is ours against the strongest competitor, measured on one machine in the same job, the sides taking turns; the verdict is from the "
-      "ratio's 95 % interval: behind below 0.95×, par to 1.2×, ahead from 1.2×, far ahead from 10× or where the competitor cannot do it. What is behind "
-      "stays here; a device we do not have is said so. Generated from the lead ledger ({}).",
-      "Metrics", "Signature features", "Capabilities against the field", "| Project | Metric | Ours | Strongest | Ratio [95 %] | Verdict |",
-      "| Project | Feature | Status | Verdict |", "| Capability | Competitors | Verdict |", "planned", "needs a device"}},
+      "ratio's 95 % interval: behind below 0.95×, par to 1.2×, ahead from 1.2×, far ahead from 10× or where the competitor cannot do it. A row against our own "
+      "other path says speedup: it is no lead. What is behind "
+      "stays here; a device we do not have is said so. A row the list does not count (core false) has its verdict marked not core. "
+      "Generated from the lead ledger ({}).",
+      "Metrics", "Signature features", "Capabilities against the field", "| Project | Metric | Ours | Strongest | Ratio [95 %] | Verdict | Measured |",
+      "| Project | Feature | Status | Verdict |", "| Capability | Competitors | Verdict |", "planned", "needs a device", ", not core", " (old: to be measured again)"}},
     {"zh",
      {"领先度：和最强的比",
       "每个指标都是我们对最强竞品，在同一台机器、同一个作业里交替测量；判定看比值的 95% 区间：低于 0.95× 为落后，到 1.2× 为持平，1.2× 起为领先，10× "
-      "起或竞品做不到为远超。落后的照样列在这里；没有设备测的如实写明。由领先度台账生成（{}）。",
-      "指标", "标志性特性", "能力对照", "| 项目 | 指标 | 我方 | 最强竞品 | 比值 [95% 区间] | 判定 |", "| 项目 | 特性 | 状态 | 判定 |",
-      "| 能力 | 竞品 | 判定 |", "计划中", "待真机验证"}},
+      "起或竞品做不到为远超。与我们自己的另一条路径相比的行只写加速（speedup），不算领先。落后的照样列在这里；没有设备测的如实写明。指标表不计数的行（core 为 false）在判定后注明非核心。由领先度台账生成（{}）。",
+      "指标", "标志性特性", "能力对照", "| 项目 | 指标 | 我方 | 最强竞品 | 比值 [95% 区间] | 判定 | 测于 |", "| 项目 | 特性 | 状态 | 判定 |",
+      "| 能力 | 竞品 | 判定 |", "计划中", "待真机验证", "（非核心）", "（过期，待重测）"}},
 };
 
 std::string text_at(const json& value, std::string_view key) {
     const auto found = value.find(key);
     return found != value.end() && found->is_string() ? found->get<std::string>() : std::string{};
+}
+
+// A metric whose other side is the project's own other path, not a competitor.
+bool against_itself(const json& metric) { return text_at(metric, "against") == "itself"; }
+
+// A record's verdict as a page says it: a metric the list does not count (core false) keeps it, marked so.
+std::string said_of(const json& metric, const json& record, std::string_view not_core) {
+    return text_at(record, "verdict") + std::string(metric.value("core", true) ? std::string_view() : not_core);
+}
+
+// The day a record was measured, and whether that is so long before the newest that it is to be measured again.
+constexpr int days_kept = 14;  // (a fortnight: the plan 2026-12-24 §4.5)
+std::string measured_on(const json& record, std::string_view newest, std::string_view old) {
+    const auto day = [](std::string_view date) -> std::optional<std::chrono::sys_days> {
+        int year = 0, month = 0, of_month = 0;
+        if (date.size() < 10 || std::from_chars(date.data(), date.data() + 4, year).ec != std::errc{} || std::from_chars(date.data() + 5, date.data() + 7, month).ec != std::errc{} ||
+            std::from_chars(date.data() + 8, date.data() + 10, of_month).ec != std::errc{})
+            return std::nullopt;
+        return std::chrono::sys_days(std::chrono::year(year) / month / of_month);
+    };
+    const std::string date = text_at(record, "date");
+    const auto then = day(date), last = day(newest);
+    return date + std::string(then && last && (*last - *then).count() > days_kept ? old : std::string_view());
 }
 
 // Python's format(x, "g"): six significant digits, the shortest of fixed and scientific.
@@ -132,7 +157,7 @@ std::optional<json> judge(const json& metric, const std::vector<json>& samples, 
                 {"ratio", rounded(best->ratio, 4)},
                 {"ci", {best->ci.first, best->ci.second}},
                 {"rounds", best->rounds},
-                {"verdict", tier(best->ci.first)},
+                {"verdict", against_itself(metric) ? speedup(best->ci.first) : tier(best->ci.first)},
                 {"machine", context.machine},
                 {"commit", context.commit},
                 {"found_by", nullptr}};
@@ -213,6 +238,17 @@ std::vector<std::string> samples(std::string_view output, std::string_view serie
     return out;
 }
 
+std::string_view speedup(double ratio) { return ratio > 1 ? "speedup" : "no speedup"; }
+
+std::expected<std::vector<Verdict>, std::string> verdicts_of(const std::filesystem::path& root,
+                                                             const std::filesystem::path& samples,
+                                                             const Context& context,
+                                                             std::vector<std::string>& skipped) {
+    return verdicts(mcpplibs::os::fs::read(root / metrics_path).value_or(""),
+                    mcpplibs::os::fs::read(samples).value_or(""),
+                    mcpplibs::os::fs::read(root / ledger_path).value_or(""), context, skipped);
+}
+
 std::expected<std::vector<Verdict>, std::string> verdicts(std::string_view metrics_text, std::string_view samples_text, std::string_view ledger_text,
                                                           const Context& context, std::vector<std::string>& skipped) {
     const auto metrics = json::parse(metrics_text, nullptr, false);
@@ -275,22 +311,23 @@ std::expected<std::map<std::string, std::string>, std::string> pages(std::string
     std::map<std::string, std::string> out;
     for (const auto& [language, w] : words) {
         std::vector<std::string> page{std::format("# {}", w.title), "", std::vformat(w.intro, std::make_format_args(newest)), "",
-                                      std::format("## {}", w.metrics), "", std::string(w.head_metric), "|---|---|---|---|---|---|"};
+                                      std::format("## {}", w.metrics), "", std::string(w.head_metric), "|---|---|---|---|---|---|---|"};
         for (const auto& metric : metrics["metric"]) {
             const std::string id = text_at(metric, "id"), project = text_at(metric, "project");
             const std::string status = metric.contains("status") ? text_at(metric, "status") : std::string{};
             const auto found = measured.find(id);
             if (found != measured.end() && text_at(*found->second, "verdict") != "unverified") {
                 const json& record = *found->second;
-                page.push_back(std::format("| {} | `{}` | {} {} | {} {} | {:.2f}× [{:.2f}, {:.2f}] | **{}** |", project, id, text_at(record["ours"], "name"),
+                page.push_back(std::format("| {} | `{}` | {} {} | {} {} | {:.2f}× [{:.2f}, {:.2f}] | **{}** | {} |", project, id, text_at(record["ours"], "name"),
                                            general(record["ours"]["median"]), text_at(record["best"], "name"), general(record["best"]["median"]),
-                                           record["ratio"].get<double>(), record["ci"][0].get<double>(), record["ci"][1].get<double>(), text_at(record, "verdict")));
+                                           record["ratio"].get<double>(), record["ci"][0].get<double>(), record["ci"][1].get<double>(),
+                                           said_of(metric, record, w.not_core), measured_on(record, newest, w.old)));
             } else if (status == "measured") {
                 continue;
             } else {
                 std::string competitors;
                 for (const auto& name : metric.value("competitors", json::array())) competitors += (competitors.empty() ? "" : ", ") + name.get<std::string>();
-                page.push_back(std::format("| {} | `{}` | — | {} | — | {} |", project, id, competitors, status == "unverified" ? w.pending : w.planned));
+                page.push_back(std::format("| {} | `{}` | — | {} | — | {} | — |", project, id, competitors, status == "unverified" ? w.pending : w.planned));
             }
         }
         page.insert(page.end(), {"", std::format("## {}", w.features), "", std::string(w.head_feature), "|---|---|---|---|"});
@@ -315,22 +352,22 @@ std::expected<std::map<std::string, std::string>, std::string> pages(std::string
     }
     // The evaluation summary: every metric and feature with its line and evidence, for the plan's readers.
     std::vector<std::string> summary{"# 领先度（lead）", "",
-                                     std::format("由 `lead docs` 从台账生成（{}）。判定规则见第二部分方案 §2.2。", newest), "",
-                                     "## 指标", "", "| 项目 | 指标 | 我方 | 最强竞品 | 比值 [95% 区间] | 判定 |", "|---|---|---|---|---|---|"};
+                                     std::format("由 `lead docs` 从台账生成（{}）。判定规则见第二部分方案 §2.2；与自己的另一条路径相比的只记加速（speedup）。", newest), "",
+                                     "## 指标", "", "| 项目 | 指标 | 我方 | 最强竞品 | 比值 [95% 区间] | 判定 | 测于 |", "|---|---|---|---|---|---|---|"};
     for (const auto& metric : metrics["metric"]) {
         const std::string id = text_at(metric, "id"), project = text_at(metric, "project");
         const std::string status = metric.contains("status") ? text_at(metric, "status") : "measured";
         const auto found = measured.find(id);
         if (found != measured.end() && text_at(*found->second, "verdict") != "unverified") {
             const json& record = *found->second;
-            summary.push_back(std::format("| {} | {} | {} {} | {} {} | {:.2f}× [{:.2f}, {:.2f}] | {} |", project, id, text_at(record["ours"], "name"),
+            summary.push_back(std::format("| {} | {} | {} {} | {} {} | {:.2f}× [{:.2f}, {:.2f}] | {} | {} |", project, id, text_at(record["ours"], "name"),
                                           general(record["ours"]["median"]), text_at(record["best"], "name"), general(record["best"]["median"]),
                                           record["ratio"].get<double>(), record["ci"][0].get<double>(), record["ci"][1].get<double>(),
-                                          text_at(record, "verdict")));
+                                          said_of(metric, record, "（非核心）"), measured_on(record, newest, "（过期，待重测）")));
         } else {
             std::string competitors;
             for (const auto& name : metric.value("competitors", json::array())) competitors += (competitors.empty() ? "" : ", ") + name.get<std::string>();
-            summary.push_back(std::format("| {} | {} | — | {} | — | {} |", project, id, competitors,
+            summary.push_back(std::format("| {} | {} | — | {} | — | {} | — |", project, id, competitors,
                                           status == "unverified" || status == "planned" ? status : std::string("未测")));
         }
     }
@@ -367,9 +404,9 @@ Context context_here(const fs::path& root) {
 bool append(const fs::path& path, std::span<const std::string> lines) {
     std::error_code error;
     if (path.has_parent_path()) fs::create_directories(path.parent_path(), error);
-    std::ofstream out(path, std::ios::binary | std::ios::app);
-    for (const auto& line : lines) out << line << '\n';
-    return static_cast<bool>(out);
+    std::string added;
+    for (const auto& line : lines) added += std::format("{}\n", line);
+    return mcpplibs::os::fs::append(path, added).has_value();
 }
 
 std::expected<std::vector<std::string>, std::string> write_pages(const fs::path& root) {
@@ -378,7 +415,7 @@ std::expected<std::vector<std::string>, std::string> write_pages(const fs::path&
     if (!written) return std::unexpected(written.error());
     std::vector<std::string> paths;
     for (const auto& [path, text] : *written) {
-        if (!(std::ofstream(root / path, std::ios::binary) << text)) return std::unexpected(std::format("{} cannot be written", path));
+        if (!mcpplibs::os::fs::write(root / path, text)) return std::unexpected(std::format("{} cannot be written", path));
         paths.push_back(path);
     }
     return paths;
@@ -452,7 +489,14 @@ std::vector<std::pair<std::string, std::string>> problems(const fs::path& root) 
             const std::string status = metric.contains("status") ? text_at(metric, "status") : "measured";
             if (status != "measured" && status != "planned" && status != "unverified")
                 out.emplace_back(at, std::format("{}: status is measured, planned or unverified", label));
-            if (!metric.contains("competitors") || metric["competitors"].empty()) out.emplace_back(at, std::format("{}: no competitors", label));
+            const auto competitors = metric.value("competitors", json::array());
+            if (competitors.empty()) out.emplace_back(at, std::format("{}: no competitors", label));
+            // Our own other path is no competitor: a ratio to it is a speedup, and says so.
+            const std::string own = text_at(metric, "project") + "-";
+            const bool itself = !competitors.empty() && std::ranges::all_of(competitors, [&](const json& name) { return name.get<std::string>().starts_with(own); });
+            if (itself != against_itself(metric))
+                out.emplace_back(at, itself ? std::format("{}: every competitor is {}'s own: say `\"against\": \"itself\"`", label, text_at(metric, "project"))
+                                            : std::format("{}: `against` is `itself`, but not every side is {}'s own", label, text_at(metric, "project")));
         }
     }
     return out;

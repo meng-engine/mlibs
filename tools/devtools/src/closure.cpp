@@ -5,6 +5,7 @@ import nlohmann.json;
 import mcpplibs.os;
 import mlibs.devtools.docs;
 import mlibs.devtools.lint;
+import mlibs.ascii;
 
 namespace mlibs::devtools::closure {
 
@@ -20,13 +21,13 @@ struct Place {
     std::array<std::string_view, 3> directories;
 };
 constexpr std::array<Place, 7> places{{
-    {"mlibs", "modules/base/README.md", {"modules/base", "modules/gfx", "modules/content"}},
+    {"mlibs", "modules/mlibs/README.md", {"modules/base", "modules/gfx", "modules/content"}},
     {"mrender", "modules/projects/mrender/README.md", {"modules/projects/mrender", "", ""}},
     {"hanim", "modules/projects/hanim/README.md", {"modules/projects/hanim", "", ""}},
     {"omui", "modules/projects/omui/README.md", {"modules/projects/omui", "", ""}},
     {"meng", "modules/projects/meng/README.md", {"modules/projects/meng", "", ""}},
     {"gongfu", "modules/projects/gongfu/README.md", {"modules/projects/gongfu", "", ""}},
-    {"meng", "modules/projects/meng/tools/cli/README.md", {"modules/projects/meng/tools/cli", "", ""}},
+    {"meng", "modules/projects/meng/apps/meng/README.md", {"modules/projects/meng/apps/meng", "", ""}},
 }};
 
 // A bench scene's first segment → the project that owns what it measures.
@@ -40,11 +41,6 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 18> bench_ow
 // The day RC2 began: a side-by-side comparison counts from it (plan §5.1, item 8).
 constexpr std::string_view rc2_began = "2026-11-15";
 
-std::string read_file(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), {}};
-}
-
 std::vector<std::string_view> lines_of(std::string_view text) {
     std::vector<std::string_view> out;
     for (auto part : std::views::split(text, '\n')) {
@@ -55,18 +51,6 @@ std::vector<std::string_view> lines_of(std::string_view text) {
     return out;
 }
 
-std::string_view trimmed(std::string_view text) {
-    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
-    while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) text.remove_suffix(1);
-    return text;
-}
-
-std::string lower(std::string_view text) {
-    std::string out(text);
-    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return out;
-}
-
 // A section's lines: from the heading named `title` (any level) to the next heading as high or higher.
 std::optional<std::vector<std::string_view>> section(std::string_view readme, std::string_view title) {
     const auto lines = lines_of(readme);
@@ -74,11 +58,11 @@ std::optional<std::vector<std::string_view>> section(std::string_view readme, st
         const auto line = lines[at];
         const std::size_t level = line.find_first_not_of('#');
         if (level == 0 || level == std::string_view::npos || line.substr(level, 1) != " ") continue;
-        if (!lower(trimmed(line.substr(level))).starts_with(lower(title))) continue;
+        if (!mlibs::ascii::lower(mlibs::ascii::trimmed(line.substr(level), " \t")).starts_with(mlibs::ascii::lower(title))) continue;
         std::vector<std::string_view> body;
         bool fenced = false;  // inside a fenced block a `#` line is code, not a heading
         for (std::size_t next = at + 1; next < lines.size(); ++next) {
-            if (trimmed(lines[next]).starts_with("```")) fenced = !fenced;
+            if (mlibs::ascii::trimmed(lines[next], " \t").starts_with("```")) fenced = !fenced;
             const std::size_t other = lines[next].find_first_not_of('#');
             if (!fenced && other > 0 && other != std::string_view::npos && other <= level && lines[next].substr(other, 1) == " ") break;
             body.push_back(lines[next]);
@@ -93,7 +77,7 @@ std::vector<std::string> items_of(const std::vector<std::string_view>& body) {
     std::vector<std::string> items;
     for (const auto line : body) {
         if (line.starts_with("- ")) items.emplace_back(line.substr(2));
-        else if (!items.empty() && line.starts_with("  ") && !trimmed(line).empty()) items.back() += " " + std::string(trimmed(line));
+        else if (!items.empty() && line.starts_with("  ") && !mlibs::ascii::trimmed(line, " \t").empty()) items.back() += " " + std::string(mlibs::ascii::trimmed(line, " \t"));
     }
     return items;
 }
@@ -107,10 +91,10 @@ std::string clipped(std::string_view text, std::size_t bytes) {
 
 std::vector<std::string> cells_of(std::string_view row) {
     std::vector<std::string> cells;
-    row = trimmed(row);
+    row = mlibs::ascii::trimmed(row, " \t");
     if (row.starts_with('|')) row.remove_prefix(1);
     if (row.ends_with('|')) row.remove_suffix(1);
-    for (auto part : std::views::split(row, '|')) cells.emplace_back(trimmed(std::string_view(part.begin(), part.end())));
+    for (auto part : std::views::split(row, '|')) cells.emplace_back(mlibs::ascii::trimmed(std::string_view(part.begin(), part.end()), " \t"));
     return cells;
 }
 
@@ -199,7 +183,7 @@ std::optional<std::string> definition(std::string_view readme) {
             titled = line.starts_with("# ");
             continue;
         }
-        const auto text = trimmed(line);
+        const auto text = mlibs::ascii::trimmed(line, " \t");
         if (text.empty()) continue;
         if (text.starts_with('#') || text.starts_with('|') || text.starts_with("- ") || text.starts_with('>')) return std::nullopt;
         // One sentence: it ends with a full stop, and none ends inside it (abbreviations aside).
@@ -216,16 +200,16 @@ std::optional<std::string> definition(std::string_view readme) {
 std::optional<std::vector<std::string>> features_owed(std::string_view readme) {
     const auto lines = lines_of(readme);
     for (std::size_t at = 0; at + 1 < lines.size(); ++at) {
-        if (!trimmed(lines[at]).starts_with('|') || !trimmed(lines[at + 1]).starts_with("|-") && !trimmed(lines[at + 1]).starts_with("| -")) continue;
+        if (!mlibs::ascii::trimmed(lines[at], " \t").starts_with('|') || !mlibs::ascii::trimmed(lines[at + 1], " \t").starts_with("|-") && !mlibs::ascii::trimmed(lines[at + 1], " \t").starts_with("| -")) continue;
         const auto header = cells_of(lines[at]);
-        const auto label = std::ranges::find_if(header, [](const std::string& cell) { return lower(cell) == "label"; });
+        const auto label = std::ranges::find_if(header, [](const std::string& cell) { return mlibs::ascii::lower(cell) == "label"; });
         if (label == header.end()) continue;
         const auto column = static_cast<std::size_t>(label - header.begin());
         std::vector<std::string> missing;
-        for (std::size_t row = at + 2; row < lines.size() && trimmed(lines[row]).starts_with('|'); ++row) {
+        for (std::size_t row = at + 2; row < lines.size() && mlibs::ascii::trimmed(lines[row], " \t").starts_with('|'); ++row) {
             const auto cells = cells_of(lines[row]);
             const std::string what = cells.empty() ? std::string() : cells.front();
-            const std::string mark = column < cells.size() ? lower(cells[column]) : std::string();
+            const std::string mark = column < cells.size() ? mlibs::ascii::lower(cells[column]) : std::string();
             const bool labelled = mark.contains("stable") || mark.contains("preview") || mark.contains("experimental");
             const bool linked = std::ranges::any_of(cells, [](const std::string& cell) { return cell.contains("]("); });
             if (!labelled || !linked) missing.push_back(std::format("{} ({})", what, !labelled ? "no label" : "no evidence link"));
@@ -263,8 +247,8 @@ std::expected<Report, std::string> check(const fs::path& root) {
     // What every project's items are read against, read once.
     json budgets, claims;
     try {
-        budgets = json::parse(read_file(root / "tests/bench/budgets.bench.xdef.json"));
-        claims = json::parse(read_file(root / "docs/release.claims.xdef.json"));
+        budgets = json::parse(mcpplibs::os::fs::read(root / "tests/bench/budgets.bench.xdef.json").value_or(""));
+        claims = json::parse(mcpplibs::os::fs::read(root / "docs/release.claims.xdef.json").value_or(""));
     } catch (const std::exception& error) {
         return std::unexpected(std::format("the budgets or the claims ledger: {}", error.what()));
     }
@@ -286,7 +270,7 @@ std::expected<Report, std::string> check(const fs::path& root) {
     if (fs::exists(root / "tools/ci"))
         for (const auto& entry : fs::directory_iterator(root / "tools/ci"))
             if (entry.is_directory() && fs::exists(entry.path() / "mcpp.toml.in"))
-                probes.emplace_back(mcpplibs::os::fs::utf8(entry.path().filename()), read_file(entry.path() / "mcpp.toml.in"));
+                probes.emplace_back(mcpplibs::os::fs::utf8(entry.path().filename()), mcpplibs::os::fs::read(entry.path() / "mcpp.toml.in").value_or(""));
     std::ranges::sort(probes);
 
     Report report;
@@ -298,7 +282,9 @@ std::expected<Report, std::string> check(const fs::path& root) {
                 packages.push_back(&package);
                 if (rank(package.label) > rank(project.label)) project.label = package.label;
             }
-        const std::string readme = read_file(root / place.readme);
+        const std::string readme = mcpplibs::os::fs::read(root / place.readme).value_or("");
+        // What the README has no room for, under the same headings.
+        const std::string status = mcpplibs::os::fs::read((root / place.readme).parent_path() / "docs" / "status.md").value_or("");
         const bool experimental = project.label == "experimental";
         auto& items = project.items;
 
@@ -338,7 +324,7 @@ std::expected<Report, std::string> check(const fs::path& root) {
             std::size_t described = 0;
             std::vector<std::string> lacking;
             for (const auto& file : files_of(root, place, [](const fs::path& path) { return path.extension() == ".cppm" || path.extension() == ".cpp"; })) {
-                const std::string text = read_file(file);
+                const std::string text = mcpplibs::os::fs::read(file).value_or("");
                 if (!text.contains("Kind::")) continue;
                 described += static_cast<std::size_t>(std::ranges::count_if(lines_of(text), [](std::string_view line) { return line.contains("return {\"") && line.contains("Kind::"); }));
                 for (auto it = std::sregex_iterator(text.begin(), text.end(), wayless); it != std::sregex_iterator(); ++it)
@@ -355,7 +341,7 @@ std::expected<Report, std::string> check(const fs::path& root) {
         // 5 An operation catalog with its tasks (its procedure, each step a request; D-322).
         {
             const auto catalogs = files_of(root, place, [](const fs::path& path) { return mcpplibs::os::fs::utf8(path.filename()).ends_with(".ops.xdef.ts"); });
-            const auto with_tasks = std::ranges::count_if(catalogs, [&](const auto& catalog) { return read_file(catalog).contains("tasks: ["); });
+            const auto with_tasks = std::ranges::count_if(catalogs, [&](const auto& catalog) { return mcpplibs::os::fs::read(catalog).value_or("").contains("tasks: ["); });
             items[4] = with_tasks > 0 ? pass(std::format("{} catalog(s), {} with tasks", catalogs.size(), with_tasks))
                        : owed(catalogs.empty() ? "no operation catalog (*.ops.xdef.ts)" : "no catalog with tasks (its procedure)");
         }
@@ -376,8 +362,8 @@ std::expected<Report, std::string> check(const fs::path& root) {
                     return false;
                 };
                 const auto rules = [&] {
-                    for (const auto line : lines_of(read_file(root / package->path / "mcpp.toml")))
-                        if (trimmed(line).starts_with("kind = \"rules\"")) return true;
+                    for (const auto line : lines_of(mcpplibs::os::fs::read(root / package->path / "mcpp.toml").value_or("")))
+                        if (mlibs::ascii::trimmed(line, " \t").starts_with("kind = \"rules\"")) return true;
                     return false;
                 };
                 // A data package (no code: files it deploys, as a font pack) is tested by the package it sits in.
@@ -443,7 +429,7 @@ std::expected<Report, std::string> check(const fs::path& root) {
                         mine = mine || in_mine;
                         continue;
                     }
-                    if (in_mine && trimmed(line).starts_with("path")) pathed = true;
+                    if (in_mine && mlibs::ascii::trimmed(line, " \t").starts_with("path")) pathed = true;
                     if (std::smatch match; in_dependencies && std::regex_search(text, match, dependency)) {
                         const std::string key = match[1].str();
                         if (key.substr(0, key.find('.')) == place.name) {
@@ -460,7 +446,8 @@ std::expected<Report, std::string> check(const fs::path& root) {
         }
         // 10 ★ Known limitations, each with the level it is solved at.
         {
-            const auto limits = limitations_owed(readme);
+            auto limits = limitations_owed(readme);
+            if (auto others = limitations_owed(status)) limits = limits ? (limits->append_range(*others), std::move(limits)) : std::move(others);
             if (!limits) items[9] = owed("no Known limitations section");
             else if (!limits->empty()) items[9] = owed(std::format("{} item(s) without a level, the first: {}", limits->size(), limits->front()));
             else items[9] = pass("each item names its level");
@@ -469,7 +456,9 @@ std::expected<Report, std::string> check(const fs::path& root) {
         for (std::size_t index = 0; index < item_count; ++index) {
             if (experimental && !starred[index]) items[index] = {Mark::not_required, "experimental: the starred items only"};
         }
-        for (const auto& [number, why] : exceptions(readme))
+        auto exempt = exceptions(status);
+        exempt.merge(exceptions(readme));
+        for (const auto& [number, why] : exempt)
             if (number >= 1 && number <= item_count && items[number - 1].mark == Mark::owed) items[number - 1] = {Mark::exempt, why};
         report.projects.push_back(std::move(project));
     }

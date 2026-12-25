@@ -7,27 +7,13 @@ import nlohmann.json;
 import mlibs.xdef.tool;
 import mlibs.devtools.members;
 import mlibs.devtools.repos;
+import mlibs.ascii;
 
 namespace mlibs::devtools::docs {
 
 namespace {
 
 namespace fs = std::filesystem;
-
-std::optional<std::string> read_text(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return std::nullopt;
-    return std::string(std::istreambuf_iterator<char>(in), {});
-}
-
-fs::path path_of(std::string_view utf8) { return fs::path(std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size())); }
-
-std::string_view stripped(std::string_view line) {
-    const auto first = line.find_first_not_of(" \t\r");
-    if (first == std::string_view::npos) return {};
-    const auto last = line.find_last_not_of(" \t\r");
-    return line.substr(first, last - first + 1);
-}
 
 std::vector<std::string_view> lines_in(std::string_view text) {
     std::vector<std::string_view> out;
@@ -156,18 +142,18 @@ std::optional<Section> section_of(std::string_view readme) {
     std::string* last = nullptr;  // the item a continued line belongs to
     for (const std::string_view line : lines_in(readme)) {
         const std::size_t level = level_of(line);
-        if (level == 1 && section.title.empty()) section.title = std::string(stripped(line.substr(1)));
+        if (level == 1 && section.title.empty()) section.title = std::string(mlibs::ascii::trimmed(line.substr(1), " \t\r"));
         if (!opened) {
             if (level && std::regex_search(line.begin(), line.end(), heading)) opened = level;
             continue;
         }
         if (level && level <= opened) break;
-        const std::string_view text = stripped(line);
+        const std::string_view text = mlibs::ascii::trimmed(line, " \t\r");
         if (text.starts_with("- **")) {
             const auto close = text.find("**", 4);
             if (close == std::string_view::npos) continue;
-            std::string_view rest = stripped(text.substr(close + 2));
-            if (rest.starts_with(':')) rest = stripped(rest.substr(1));
+            std::string_view rest = mlibs::ascii::trimmed(text.substr(close + 2), " \t\r");
+            if (rest.starts_with(':')) rest = mlibs::ascii::trimmed(rest.substr(1), " \t\r");
             section.items.emplace_back(std::string(text.substr(4, close - 4)), std::string(rest));
             last = &section.items.back().second;
         } else if (text.empty() || text.starts_with('-')) {
@@ -181,7 +167,7 @@ std::optional<Section> section_of(std::string_view readme) {
 }
 
 std::expected<Inventory, std::string> read(const fs::path& root) {
-    const auto manifest = read_text(root / "mcpp.toml");
+    const auto manifest = mcpplibs::os::fs::read(root / "mcpp.toml");
     if (!manifest) return std::unexpected("no mcpp.toml at the root");
     Inventory inventory;
     std::map<std::string, std::size_t> section_at;  // a README's path → its section's index
@@ -190,7 +176,7 @@ std::expected<Inventory, std::string> read(const fs::path& root) {
     const auto system = table && *table ? (*table)->place(repos::table_file) : std::nullopt;
     for (const auto& path : members::listed(*manifest)) {
         if (const auto at = system ? (*table)->place(path + "/mcpp.toml") : std::nullopt; at && at->repository == system->repository) continue;
-        const auto text = read_text(root / path_of(path) / "mcpp.toml");
+        const auto text = mcpplibs::os::fs::read(root / mcpplibs::os::fs::from_utf8(path) / "mcpp.toml");
         if (!text) continue;  // a listed member not checked out (the specification's submodule)
         toml::table data;
         try {
@@ -207,7 +193,7 @@ std::expected<Inventory, std::string> read(const fs::path& root) {
         // The README that speaks for it: its own, or the nearest above it with an Experimental section (lint maturity).
         for (std::string directory = path;;) {
             const std::string readme = directory + "/README.md";
-            if (const auto said = read_text(root / path_of(readme)))
+            if (const auto said = mcpplibs::os::fs::read(root / mcpplibs::os::fs::from_utf8(readme)))
                 if (auto section = section_of(*said)) {
                     auto [at, added] = section_at.try_emplace(readme, inventory.experimental.size());
                     if (added) {
@@ -337,7 +323,7 @@ std::expected<Reference, std::string> reference_of(const fs::path& root) {
     const auto evaluated = [&](const fs::path& file) -> std::expected<nlohmann::json, std::string> {
         std::string text;
         if (mcpplibs::os::fs::utf8(file).ends_with(".json")) {
-            const auto read = read_text(file);
+            const auto read = mcpplibs::os::fs::read(file);
             if (!read) return std::unexpected(std::format("{} cannot be read", relative(file)));
             text = *read;
         } else {

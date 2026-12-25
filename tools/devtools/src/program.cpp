@@ -21,6 +21,7 @@ import mlibs.devtools.lanes;
 import mlibs.devtools.lead;
 import mlibs.devtools.lint;
 import mlibs.devtools.members;
+import mlibs.devtools.preflight;
 import mlibs.devtools.rename;
 import mlibs.devtools.repos;
 import mlibs.devtools.run;
@@ -183,7 +184,17 @@ int blocks_test(const cmd::ParsedArgs& options, const fs::path& root) {
             return 2;
         }
     }
-    const auto split = ws::blocks(members, count);
+    // Those asked for apart are a block each, after the others (a member whose build program shares a package with others
+    // in its block takes that package's features with it: mcpp#1134).
+    const auto wanted_apart = options.option_or_empty("apart").values;
+    std::vector<std::string> together, apart;
+    for (const auto& member : members) (std::ranges::contains(wanted_apart, member) ? apart : together).push_back(member);
+    if (apart.size() != wanted_apart.size()) {
+        std::cerr << run::program_name() << " ci test: --apart names a member by its path in the workspace, each once\n";
+        return 2;
+    }
+    auto split = ws::blocks(together, count);
+    for (const auto& member : apart) split.push_back({member});
     if (const auto problem = ws::cover_problem(members, split); !problem.empty()) {
         std::cerr << run::program_name() << " ci test: the blocks are not the workspace: " << problem << '\n';
         return 2;
@@ -303,6 +314,18 @@ std::expected<std::vector<std::string>, std::string> git_lines(const fs::path& r
     return lines;
 }
 
+// What a request lacks of this machine's own record (D-406), a line each; empty: nothing.
+std::string unchecked(const fs::path& root, const lanes::Before& before) {
+    if (before.steps.empty()) return {};
+    const auto tree = preflight::tree(root);
+    if (!tree) return std::format("  {}\n", tree.error());
+    const auto record = preflight::recorded(root);
+    if (!record) return std::format("  {}\n", record.error());
+    std::string out;
+    for (const std::string& line : preflight::lacking(*record, *tree, before.steps)) out += std::format("  {}\n", line);
+    return out;
+}
+
 // ci plan | request (D-254): which of CI's lanes a run tests, from .github/ci.lanes.xdef.json.
 int ci_lanes(const cmd::ParsedArgs& given, std::string_view command, const fs::path& root) {
     const auto text = mcpplibs::os::fs::read(root / ".github/ci.lanes.xdef.json");
@@ -337,9 +360,7 @@ int ci_lanes(const cmd::ParsedArgs& given, std::string_view command, const fs::p
     const std::string described = lanes::describe(*catalogue, *planned);
     std::cout << described;
     const auto append = [](const std::string& path, const std::string& content) {
-        std::ofstream out(path, std::ios::app | std::ios::binary);
-        out << content;
-        return static_cast<bool>(out);
+        return mcpplibs::os::fs::append(mcpplibs::os::fs::from_utf8(path), content).has_value();
     };
     std::string outputs = lanes::outputs(*catalogue, *planned);
     // The split lane's rows: one per repository an export writes (system.repos.xdef.ts, design 2026-12-17 SP7), or
@@ -366,6 +387,12 @@ int ci_lanes(const cmd::ParsedArgs& given, std::string_view command, const fs::p
     }
     if (const auto summary = given.value("summary"); summary) append(std::string(*summary), described);
     if (!request && !given.is_flag_set("dispatch")) return 0;
+    if (request && planned->minutes >= catalogue->before.minutes)
+        if (const auto refused = unchecked(root, catalogue->before); !refused.empty()) {
+            std::cerr << std::format("{} ci request: {} runner minutes are asked for and this machine has not checked what they would test:\n{}  run: {}\n",
+                                     run::program_name(), planned->minutes, refused, catalogue->before.run);
+            return 2;
+        }
     std::string ref(given.value("ref").value_or(""));
     if (ref.empty()) {
         const auto branch = git_lines(root, {"rev-parse", "--abbrev-ref", "HEAD"});
@@ -559,7 +586,7 @@ int surface(const cmd::ParsedArgs& options, const fs::path& root) {
                 ++differs;
             }
         } else if (options.is_flag_set("write")) {
-            std::ofstream(file, std::ios::binary) << now;
+            (void)mcpplibs::os::fs::write(file, now);
             std::cout << std::format("wrote {}/api.omui.txt ({} lines)\n", member, std::ranges::count(now, '\n'));
         } else {
             std::cout << now;
@@ -583,10 +610,15 @@ int lint(const cmd::ParsedArgs& options, const fs::path& root) {
     }
     std::vector<lint::Spent> spent;
     const auto problems = lint::run(root, options.option_or_empty("rule").values, options.is_flag_set("times") ? &spent : nullptr);
-    for (const auto& problem : problems) std::cout << problem.text() << '\n';
+    // A known duplicate is said before the problems and not counted: the change it names removes it.
+    for (const auto& problem : problems)
+        if (!problem.counts()) std::cout << problem.text() << '\n';
+    for (const auto& problem : problems)
+        if (problem.counts()) std::cout << problem.text() << '\n';
     for (const auto& [part, time] : spent) std::cout << std::format("  {:22} {:8.2f} s\n", part, time.count());
-    std::cout << std::format("lint: {} problem(s)\n", problems.size());
-    return problems.empty() ? 0 : 1;
+    const auto counted = std::ranges::count_if(problems, [](const lint::Problem& problem) { return problem.counts(); });
+    std::cout << std::format("lint: {} problem(s)\n", counted);
+    return counted == 0 ? 0 : 1;
 }
 
 int lead_command(const cmd::ParsedArgs& options, const fs::path& root) {
@@ -628,8 +660,8 @@ int lead_command(const cmd::ParsedArgs& options, const fs::path& root) {
     const fs::path ledger = root / lead::ledger_path;
     if (options.subcommand_name() == "verdict") {
         std::vector<std::string> skipped;
-        const auto judged = lead::verdicts(mcpplibs::os::fs::read(root / lead::metrics_path).value_or(""), mcpplibs::os::fs::read(fs::path(sub.positional(0))).value_or(""),
-                                           mcpplibs::os::fs::read(ledger).value_or(""), lead::context_here(root), skipped);
+        const auto judged =
+            lead::verdicts_of(root, fs::path(sub.positional(0)), lead::context_here(root), skipped);
         if (!judged) {
             std::cerr << run::program_name() << " lead verdict: " << judged.error() << '\n';
             return 2;
@@ -710,7 +742,7 @@ int docs(const cmd::ParsedArgs& options, const fs::path& root) {
                 ++stale;
                 continue;
             }
-            std::ofstream(target, std::ios::binary) << written;
+            (void)mcpplibs::os::fs::write(target, written);
             std::cout << std::format("wrote {}\n", where);
         }
     return stale ? 1 : 0;
@@ -733,7 +765,7 @@ int closure(const cmd::ParsedArgs& options, const fs::path& root) {
             ++stale;
             continue;
         }
-        std::ofstream(target, std::ios::binary) << written;
+        (void)mcpplibs::os::fs::write(target, written);
         std::cout << std::format("wrote {}\n", where);
     }
     std::cout << std::format("closure: {} passed, {} owed\n", report->passed(), report->owed());
@@ -801,13 +833,12 @@ int gpu_command(const cmd::ParsedArgs& given) {
     for (const auto& line : prepared->said) std::cout << "gpu: " << line << '\n';
     if (given.positional_count() == 0) {
         const auto github = mcpplibs::os::env::get("GITHUB_ENV");
-        std::ofstream file;
-        if (github) file.open(*github, std::ios::binary | std::ios::app);
+        std::string added;
         for (const auto& [name, value] : prepared->variables) {
             std::cout << std::format("gpu: {}={}\n", name, value);
-            if (file.is_open()) file << name << '=' << value << '\n';
+            added += std::format("{}={}\n", name, value);
         }
-        return github && !file ? 2 : 0;
+        return github && !mcpplibs::os::fs::append(mcpplibs::os::fs::from_utf8(*github), added) ? 2 : 0;
     }
     mcpplibs::os::process::spawn_options run;
     run.program = given.positional(0);
@@ -874,13 +905,14 @@ std::vector<Command> generic() {
                             .option(Option("github-output").takes_value().value_name("FILE").help("append the step's outputs: matrix, rows, each job's lane and the split's repositories"))
                             .option(Option("summary").takes_value().value_name("FILE").help("append the plan in Markdown")))
             .subcommand(cmd::App("request")
-                            .description("Request lanes on GitHub (gh workflow run): ci.yml's as one run, each workflow its own; prints the runner minutes")
+                            .description("Request lanes on GitHub (gh workflow run): ci.yml's as one run, each workflow its own; prints the runner minutes. A matrix is refused until this machine has checked the same tree (the catalogue's `before`, D-406)")
                             .option(Option("ref").takes_value().value_name("BRANCH").help("the branch (default: the current one)"))
                             .arg(Arg("selection").required().help("lanes and groups, -name takes one away (ci plan --lanes … says what they are)")))
             .subcommand(cmd::App("test")
                             .description("The workspace's tests as several `mcpp test`s, one a block of members (RC0.10: a failure's report and the disk a build takes held to a block; mcpp#945, which stopped the whole run, fixed in 2026.11.17.2): the blocks are checked to be the members each once; every block runs; `workspace result ok` when all pass")
                             .option(Option("blocks").takes_value().value_name("N").help("how many (default: 12)"))
                             .option(Option("exclude").takes_value().multiple().value_name("PACKAGE").help("a member left out, by its package's name or path"))
+                            .option(Option("apart").takes_value().multiple().value_name("MEMBER").help("a member that is a block of its own, by its path"))
                             .option(Option("profile").takes_value().value_name("P").help("the build profile (default: dev)"))
                             .option(Option("list").help("say the blocks; run nothing")))
                        .action([](const cmd::ParsedArgs& given) { return ci(given, root()); })});

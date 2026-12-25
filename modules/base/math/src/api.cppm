@@ -11,8 +11,10 @@
 export module mlibs.math.api;
 
 export import :det;
+export import :integer;
 export import :random;
 export import :noise;
 export import :color;
 export import :vector;
 export import :linear;
+export import :polar;

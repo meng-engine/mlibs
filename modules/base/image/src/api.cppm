@@ -45,8 +45,14 @@ struct View {
 void premultiply(Image& img);
 void unpremultiply(Image& img);
 
+// The picture halved until its longer side is at most `longest` (at least 1): each halving a pixel the mean of the
+// 2 × 2 it covers (the last row or column of an odd side alone where it has no pair), its colour weighted by its
+// alpha, in integers — the same bytes everywhere. A picture already within: itself. Its alpha as the view's.
+[[nodiscard]] Image reduced(const View& pixels, int longest);
+
 struct PngOptions {
-    bool sixteen_bit = false;  // reserved: 8 bits per channel is written
+    // For many pictures one after another (a film's frames): several times sooner written and about a quarter larger.
+    bool fast = false;
 };
 
 [[nodiscard]] std::expected<std::vector<std::uint8_t>, std::string> encode_png(const View& pixels, PngOptions options = {});
@@ -122,6 +128,11 @@ struct Animation {
 // Any WebP (a still one is an animation of one frame).
 [[nodiscard]] std::expected<Animation, std::string> decode_animated_webp(std::span<const std::uint8_t> bytes);
 [[nodiscard]] std::expected<Animation, std::string> load_animated_webp(const std::filesystem::path& file);
+// Any PNG (a still one is an animation of one frame): each frame laid on the canvas as its control says
+// (its rectangle, over or in place of what is there), and what it leaves for the next (kept, cleared or
+// the canvas before it).
+[[nodiscard]] std::expected<Animation, std::string> decode_apng(std::span<const std::uint8_t> bytes);
+[[nodiscard]] std::expected<Animation, std::string> load_apng(const std::filesystem::path& file);
 
 // JPEG, 8 bits a sample, baseline or progressive, with or without arithmetic coding; grey and four-ink (CMYK,
 // YCCK) files come back as colours. A JPEG has no alpha: decoding gives every pixel opaque, encoding writes each

@@ -12,6 +12,7 @@ namespace mlibs::ops {
     bool undoable = false;
     bool delegated = false;
     bool terminal = false;
+    bool places = false;
     std::vector<OpParameter> parameters;
     std::vector<std::string> examples;
     std::vector<std::string> keywords;
@@ -50,4 +51,6 @@ namespace mlibs::ops {
   [[nodiscard]] std::string emit_catalog_cpp(const Catalog& catalog, std::string_view source);
   [[nodiscard]] std::string emit_catalog_json(const Catalog& catalog);
   [[nodiscard]] std::string emit_catalog_markdown(const Catalog& catalog);
+  [[nodiscard]] std::string emit_catalog_js(const Catalog& catalog);
+  [[nodiscard]] std::string emit_catalog_dts(const Catalog& catalog);
 }

@@ -45,25 +45,6 @@ std::size_t previous(std::string_view text, std::size_t offset) noexcept {
     return offset - 1;
 }
 
-void append_utf8(std::string& out, char32_t cp) {
-    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
-    if (cp < 0x80) {
-        out += static_cast<char>(cp);
-    } else if (cp < 0x800) {
-        out += static_cast<char>(0xC0 | (cp >> 6));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
-    } else if (cp < 0x10000) {
-        out += static_cast<char>(0xE0 | (cp >> 12));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
-    } else {
-        out += static_cast<char>(0xF0 | (cp >> 18));
-        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
-    }
-}
-
 std::u32string to_utf32(std::string_view text) {
     std::u32string out;
     for (std::size_t i = 0; i < text.size();) {
@@ -75,22 +56,22 @@ std::u32string to_utf32(std::string_view text) {
 }
 
 Lb line_class(char32_t cp) noexcept {
-    return static_cast<Lb>(tables::lookup(tables::line, cp) & 0x3F);
+    return static_cast<Lb>(tables::record(cp).line & 0x3F);
 }
 Gcb grapheme_class(char32_t cp) noexcept {
-    return static_cast<Gcb>(tables::lookup(tables::grapheme, cp) & 0x0F);
+    return static_cast<Gcb>(tables::record(cp).grapheme & 0x0F);
 }
 Wb word_class(char32_t cp) noexcept {
-    return static_cast<Wb>(tables::lookup(tables::word, cp) & 0x1F);
+    return static_cast<Wb>(tables::record(cp).word & 0x1F);
 }
 Ea east_asian_width(char32_t cp) noexcept {
-    return static_cast<Ea>(tables::lookup(tables::word, cp) >> 5);
+    return static_cast<Ea>(tables::record(cp).word >> 5);
 }
 bool extended_pictographic(char32_t cp) noexcept {
-    return (tables::lookup(tables::grapheme, cp) & 0x10) != 0;
+    return (tables::record(cp).grapheme & 0x10) != 0;
 }
 bool unassigned(char32_t cp) noexcept {
-    return (tables::lookup(tables::grapheme, cp) & 0x80) != 0;
+    return (tables::record(cp).grapheme & 0x80) != 0;
 }
 
 int columns(std::u32string_view grapheme) noexcept {

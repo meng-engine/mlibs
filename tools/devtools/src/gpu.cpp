@@ -3,6 +3,7 @@ module mlibs.devtools.gpu;
 import std;
 import mcpplibs.os;
 import nlohmann.json;
+import mlibs.ascii;
 
 namespace mlibs::devtools::gpu {
 
@@ -47,13 +48,8 @@ std::optional<fs::path> find_in(std::string_view package, const std::function<bo
     return *std::ranges::max_element(found, [](const fs::path& a, const fs::path& b) { return version_less(os::fs::utf8(a), os::fs::utf8(b)); });
 }
 
-std::string lower(std::string text) {
-    for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return text;
-}
-
 std::function<bool(const fs::path&)> named(std::string name) {
-    return [name = lower(std::move(name))](const fs::path& path) { return lower(os::fs::utf8(path.filename())) == name; };
+    return [name = mlibs::ascii::lower(std::move(name))](const fs::path& path) { return mlibs::ascii::lower(os::fs::utf8(path.filename())) == name; };
 }
 
 // xlings install …, three tries a while apart.
@@ -100,7 +96,7 @@ std::expected<Environment, std::string> software() {
         const fs::path temporary = os::env::get("RUNNER_TEMP").transform([](const std::string& dir) { return fs::path(dir); }).value_or(fs::temp_directory_path());
         const fs::path written = temporary / "lvp_icd.x86_64.json";
         const nlohmann::json rewritten{{"file_format_version", "1.0.1"}, {"ICD", {{"library_path", os::fs::generic_utf8(*driver)}, {"api_version", api}}}};
-        if (!(std::ofstream(written, std::ios::binary) << rewritten.dump() << '\n')) return std::unexpected("the driver manifest cannot be written");
+        if (!os::fs::write(written, rewritten.dump() + "\n")) return std::unexpected("the driver manifest cannot be written");
         icd = written;
         // Elevated, the loader ignores VK_DRIVER_FILES / VK_ICD_FILENAMES ("Registry lookup failed to get ICD manifest
         // files" on 0dae888): the manifest is registered where it always looks.
