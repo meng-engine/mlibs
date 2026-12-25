@@ -12,6 +12,6 @@ import mlibs.features;   // exports the chosen partition `:sink`: constants a co
 | `sink-memory` | lines are kept |
 
 - Both provide the partition `mlibs.features:sink`, so the module system refuses both at once and neither.
-- The other choice is an application's: `default-features = false` and `features = ["sink-memory"]` on its dependency line, built out of the workspace ([consumer](../consumers/features)).
+- The other choice is an application's: `default-features = false` and `features = ["sink-memory"]` on its dependency line, built out of the workspace ([consumer](../../tools/consumers/features)).
 
 Run `mcpp test -p mlibs.features`.
