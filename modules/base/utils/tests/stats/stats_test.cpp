@@ -46,7 +46,7 @@ static UTest cases{"stats", [] {
         std::vector<double> intervals(10000, refresh);
         intervals[5000] = 4 * refresh, intervals[5001] = 3 * refresh;
         const stats::Pacing shown = stats::pacing(intervals, 60);
-        expect(eq(shown.missed, std::size_t{5}) && eq(shown.missed_in_a_row, std::size_t{5}));
+        expect(eq(shown.missed, std::size_t{5}) && eq(shown.missed_in_a_row, std::size_t{5}) && near(shown.worst_at, 5000.0 / 60));
         expect(near(shown.p1, 60)) << "the percentile sees nothing";
         expect(near(*shown.low01, 60 * 10.0 / 15));
         std::ranges::fill(intervals | std::views::take(10), 3 * refresh);
