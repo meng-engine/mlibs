@@ -33,9 +33,14 @@ static UTest cases{"devtools.closure", [] {
             expect(eq(static_cast<std::size_t>(spared), project.label == "experimental" ? closure::item_count - 4 : std::size_t{0})) << project.name;
             for (const auto& cell : project.items) expect(!cell.note.empty()) << std::format("{}: every cell says why", project.name);
         }
-        for (const std::string_view language : {"en", "zh"})
-            expect(read(root() / "docs" / std::string(language) / "closure.md") == closure::page(*report, language))
-                << std::format("docs/{}/closure.md is not current: run omui-devtools closure", language);
+        for (const std::string_view language : {"en", "zh"}) {
+            const std::string kept = read(root() / "docs" / std::string(language) / "closure.md"), now = closure::page(*report, language);
+            // Each line only the tree has: an owed item's line says why.
+            std::string apart;
+            for (const auto part : std::views::split(now, '\n'))
+                if (const std::string_view line(part.begin(), part.end()); !kept.contains(line)) apart += std::format("\n  now: {}", line);
+            expect(kept == now) << std::format("docs/{}/closure.md is not current: run omui-devtools closure{}", language, apart);
+        }
     };
 
     "the definition: the first line under the title, one sentence"_test = [] {

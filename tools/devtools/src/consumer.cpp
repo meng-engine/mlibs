@@ -86,9 +86,10 @@ std::vector<json> json_objects(std::string_view text) {
     return out;
 }
 
+// A package as its manifest names it: mcpp's graph puts one that declares no namespace under `mcpplibs`.
 std::string identity(const json& package) {
     const std::string space = package.value("namespace", ""), name = package.value("name", "");
-    return space.empty() ? name : space + "." + name;
+    return space.empty() || space == "mcpplibs" ? name : space + "." + name;
 }
 
 // A compile command's source, absolute.
@@ -334,7 +335,7 @@ Outcome hanim_core(Probe& probe) {
 // ---- meng ------------------------------------------------------------------------------------------------------
 
 // A game on meng's own packages, outside the repository (closure item 9): built from paths in two profiles, played,
-// and its actual graph audited — meng's kernel and game layers and the foundation, nothing of omui's tier or above,
+// and its actual graph audited — meng's kernel and game layers, the agent kernel (magent) and the foundation, nothing of omui's tier or above,
 // no renderer or animation engine; the same hash in both profiles.
 Outcome meng_consumer(Probe& probe) {
     const fs::path fixture = probe.repo / "tools/ci/meng-consumer";
@@ -353,7 +354,7 @@ Outcome meng_consumer(Probe& probe) {
     copy_file_to(probe.project / "mcpp.toml", probe.artifacts / "consumer.mcpp.toml");
     if (auto done = probe.run("bootstrap", {.argv = {"build", "--profile", "dev"}, .bootstrap = true}); !done) return std::unexpected(done.error());
     // What meng may bring: its own two layers and the foundation (D-231's tiers: mlibs below the engines).
-    const std::vector<fs::path> allowed{probe.project, probe.repo / "modules/projects/meng/modules/kernel", probe.repo / "modules/projects/meng/modules/game",
+    const std::vector<fs::path> allowed{probe.project, probe.repo / "modules/projects/meng/modules/kernel", probe.repo / "modules/projects/meng/modules/game", probe.repo / "modules/projects/magent",
                                         probe.repo / "modules/base"};
     std::string hash;
     for (const std::string profile : {"dev", "release"}) {
@@ -823,10 +824,8 @@ Outcome omui_hanim(Probe& probe, bool web) {
         if (!active) return std::unexpected(active.error());
         std::vector<std::string> packages;
         for (const auto& package : active->metadata.data["graph"]["packages"])
-            if (package.contains("instances") && std::ranges::contains(package["instances"], json("target"))) {
-                const std::string canonical = package["package"].value("canonical", "");
-                packages.push_back(canonical.substr(0, canonical.find('@')));
-            }
+            if (package.contains("instances") && std::ranges::contains(package["instances"], json("target")))
+                packages.push_back(identity(package["package"]));
         std::ranges::sort(packages);
         if (!std::ranges::contains(packages, "omui.core") || !std::ranges::contains(packages, "sunrisepeak.hanim") || std::ranges::contains(packages, "omui.sdk") ||
             std::ranges::contains(packages, "site"))
@@ -1049,10 +1048,8 @@ Outcome hanim_features(Probe& probe) {
         if (!metadata) return std::unexpected(metadata.error());
         std::set<std::string> packages;
         for (const auto& package : metadata->data["graph"]["packages"])
-            if (package.contains("instances") && std::ranges::contains(package["instances"], json("target"))) {
-                const std::string canonical = package["package"].value("canonical", "");
-                packages.insert(canonical.substr(0, canonical.find('@')));
-            }
+            if (package.contains("instances") && std::ranges::contains(package["instances"], json("target")))
+                packages.insert(identity(package["package"]));
         const auto has_prefix = [&](std::initializer_list<std::string_view> prefixes) {
             return std::ranges::any_of(packages, [&](const std::string& name) {
                 return std::ranges::any_of(prefixes, [&](std::string_view prefix) { return name.starts_with(prefix); });
@@ -1112,7 +1109,7 @@ Outcome hanim_features(Probe& probe) {
                                          {"product_sources", product_sources}, {"public_exports", expected_exports}});
     }
     // The optional control path also runs without a renderer on the Web, with no file-system or browser shim.
-    const fs::path web = work / "control";
+    const fs::path web = work / "agent";
     (void)mcpplibs::os::fs::append(web / "mcpp.toml", "\n[target.'cfg(os = \"emscripten\")'.abi]\nexceptions=true\nthreads=false\n");
     if (auto done = run(web, "web-bootstrap", {"build", "--target", "wasm32-emscripten", "--profile", "release", "--configure-only"}, true); !done)
         return std::unexpected(done.error());
