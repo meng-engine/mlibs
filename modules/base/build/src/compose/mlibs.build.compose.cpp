@@ -11,11 +11,13 @@ namespace mlibs::build::compose {
 bool on(Targets targets, std::string_view os, std::string_view env) noexcept {
     const bool web = os == "emscripten";
     const bool android = env == "android";
+    const bool image = os == "openkal";
     switch (targets) {
         case Targets::all: return true;
-        case Targets::desktop: return !web && !android;
+        case Targets::desktop: return !web && !android && !image;
         case Targets::web: return web;
         case Targets::android: return android;
+        case Targets::image: return image;
     }
     return false;
 }
@@ -103,7 +105,7 @@ std::vector<std::string> strings_of(const mlibs::json::Node& list) {
 }
 
 Targets targets_named(std::string_view name) {
-    return name == "desktop" ? Targets::desktop : name == "web" ? Targets::web : name == "android" ? Targets::android : Targets::all;
+    return name == "desktop" ? Targets::desktop : name == "web" ? Targets::web : name == "android" ? Targets::android : name == "image" ? Targets::image : Targets::all;
 }
 
 // The namespace mcpp's graph gives a package whose manifest declares none; a root's `installs` names it as the manifest does.
@@ -136,10 +138,14 @@ std::expected<std::string, std::string> report_text(std::string_view graph, cons
         for (const std::string& feature : features) listed += (listed.empty() ? "" : ",") + mlibs::quote::json(feature);
         roots += std::format("{}\n    {{\"package\":{},\"features\":[{}]}}", roots.empty() ? "" : ",", mlibs::quote::json(name), listed);
         for (const auto& [provider, row] : compose["installs"].members()) {
-            Install one{.root = name, .feature = row["feature"].text().value_or(""), .package = provider, .targets = row["targets"].text().value_or("all")};
-            one.feature_on = std::ranges::contains(features, one.feature);
-            one.on_target = on(targets_named(one.targets), target.os, target.env);
-            installs.push_back(std::move(one));
+            const auto asks = [&](std::string feature, std::string targets) {
+                Install one{.root = name, .feature = std::move(feature), .package = provider, .targets = std::move(targets)};
+                one.feature_on = std::ranges::contains(features, one.feature);
+                one.on_target = on(targets_named(one.targets), target.os, target.env);
+                installs.push_back(std::move(one));
+            };
+            asks(row["feature"].text().value_or(""), row["targets"].text().value_or("all"));
+            if (const auto feature = row["image"].text()) asks(std::string(*feature), "image");
         }
     }
     std::string slots;
@@ -147,7 +153,9 @@ std::expected<std::string, std::string> report_text(std::string_view graph, cons
         std::string listed;
         bool        any = false;
         for (const std::string& package : providers[slot]) {
-            const auto row = std::ranges::find_if(installs, [&](const Install& one) { return one.package == package || package == std::string(unspaced) + one.package; });
+            const auto of_it = [&](const Install& one) { return one.package == package || package == std::string(unspaced) + one.package; };
+            auto row = std::ranges::find_if(installs, [&](const Install& one) { return of_it(one) && one.feature_on && one.on_target; });
+            if (row == installs.end()) row = std::ranges::find_if(installs, of_it);
             const bool installed = row != installs.end() && row->feature_on && row->on_target;
             any = any || installed;
             std::string why = row == installs.end() ? "no root of this build installs it"
