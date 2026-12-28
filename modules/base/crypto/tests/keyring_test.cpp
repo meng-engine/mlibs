@@ -39,4 +39,15 @@ static UTest
                      const auto gone = crypto::load(name);
                      expect(!gone && gone.error().code == crypto::Error::Code::not_found);
                  };
+             "a key by a file: its seed as hex, the same key again; what is none is said"_test = [] {
+                 const auto file = std::filesystem::path(temp_dir()) / "key.hex";
+                 std::ofstream(file) << std::string(63, '0') << "1\n";
+                 const auto one = crypto::key_of(file, {"mlibs.crypto tests", "none"});
+                 const auto other = crypto::key_of(file, {"mlibs.crypto tests", "none"});
+                 expect(one && other && !one->not_kept);
+                 if (one && other) expect(one->key.public_key() == other->key.public_key());
+                 std::ofstream(file) << "no key";
+                 expect(!crypto::key_of(file, {"mlibs.crypto tests", "none"}).has_value());
+                 expect(!crypto::key_of(file.parent_path() / "nowhere", {"mlibs.crypto tests", "none"}).has_value());
+             };
          }};

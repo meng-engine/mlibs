@@ -70,6 +70,11 @@ namespace mlibs::crypto {
   [[nodiscard]] Result<void> store(const SigningKey& key, const KeyName& name);
   [[nodiscard]] Result<SigningKey> load(const KeyName& name);
   [[nodiscard]] Result<void> forget(const KeyName& name);
+  struct Held {
+    SigningKey key;
+    std::optional<std::string> not_kept;
+  };
+  [[nodiscard]] std::expected<Held, std::string> key_of(const std::optional<std::filesystem::path>& file, const KeyName& name);
 }
 == mlibs.crypto.noise
 export import mlibs.crypto;
