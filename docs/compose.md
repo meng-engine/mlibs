@@ -76,7 +76,9 @@ Lint `compose` checks what can be read: a slot has one owner and is named after 
 | Slot | Provider | Root's feature |
 |---|---|---|
 | `omui.accessibility.service` | `omui.accessibility.bridge` | `accessibility-bridge` of `omui.sdk` |
-| `omui.host.sdl3.gpu` | `omui.host.sdl3.gpu` | `gpu` |
+| `omui.host.desktop.windows` | `omui.host.sdl3` | `windows` |
+| `omui.host.desktop.services` | `omui.host.desktop` | `services` |
+| `omui.host.desktop.gpu` | `omui.host.sdl3.gpu` | `gpu` |
 | `omui.agent.endpoint` | `omui.agent` | `agent` |
 | `omui.sdk.generation` | `omui.sdk` | `generate` |
 

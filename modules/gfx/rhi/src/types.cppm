@@ -437,6 +437,14 @@ struct ComputePipelineInfo {
     Counts shader;
 };
 
+// Where a device's pictures are shown, as its backend knows it: a window's number, whoever makes a window's surface. Whoever
+// passes it on does not read it. None: nowhere.
+struct Target {
+    std::uintptr_t value = 0;
+    [[nodiscard]] constexpr explicit operator bool() const noexcept { return value != 0; }
+    friend constexpr bool operator==(Target a, Target b) noexcept { return a.value == b.value; }
+};
+
 // What a submission is waited on by.
 struct Submission {
     std::uint64_t id = 0;

@@ -3,10 +3,12 @@
 // the lower repositories a tree takes by git, found beside it, and their packages there.
 import std;
 import mcpplibs.mtest;
+import mlibs.devtools.lint;
 import mlibs.devtools.repos;
 import mlibs.xdef.tool;
 
 using namespace mcpplibs::mtest;
+namespace lint = mlibs::devtools::lint;
 namespace repos = mlibs::devtools::repos;
 
 namespace {
@@ -69,7 +71,9 @@ static UTest cases{"devtools.repos", [] {
         };
         const std::string revision(40, 'a');
         write("top/mcpp.toml", "[workspace]\nmembers = [\"tools/one\"]\n");
-        write("top/tools/one/mcpp.toml", std::format("[package]\nname = \"one\"\n\n[dependencies]\nlow.pkg = {{ git = \"https://example.org/org/Low.git\", rev = \"{}\" }}\n", revision));
+        write("top/tools/one/mcpp.toml", std::format("[package]\nname = \"one\"\n\n[dependencies]\nlow.pkg = {{ git = \"https://example.org/org/Low.git\", rev = \"{}\" }}\n\n"
+                                                 "[package.metadata.openmui.xdef]\nkinds = {{ project = 1 }}\nmodules = {{ \"mlibs/define\" = [\"project\"] }}\n",
+                                                 revision));
         write("low/mcpp.toml", "[workspace]\nmembers = [\"modules/*\"]\n");
         write("low/modules/pkg/mcpp.toml", std::format("[package]\nnamespace = \"low\"\nname = \"pkg\"\n\n[dependencies]\nopenlifa.openmui = {{ git = \"https://example.org/openlifa/openmui\", rev = \"{}\" }}\n", revision));
         write("spec/mcpp.toml", "[package]\nnamespace = \"openlifa\"\nname = \"openmui\"\n");
@@ -86,6 +90,20 @@ static UTest cases{"devtools.repos", [] {
         expect(mlibs::xdef::beside(parent / "top", "https://example.org/org/Low.git", "low.pkg") == std::optional(parent / "low/modules/pkg"));
         expect(!mlibs::xdef::beside(parent / "top", "https://example.org/org/Low.git", "low.other").has_value()) << "no member declares it";
         expect(!mlibs::xdef::beside(parent / "top", "https://example.org/org/absent", "x").has_value()) << "no checkout there";
+
+        // The projects' order is of this system's repositories: a checkout is one when it says its identity.
+        const std::vector<std::string> rules{"project-dag"};
+        const auto identity = [](std::string_view name, int layer) {
+            return std::format("import {{ defineProject }} from \"mlibs/define\";\nexport default defineProject({{ name: \"{}\", tier: \"foundation\", layer: {}, "
+                               "repository: \"https://example.org/org/{}\", dependsOn: [] }});\n",
+                               name, layer, name);
+        };
+        write("top/top.project.xdef.ts", identity("top", 1));
+        const auto library = lint::run(parent / "top", rules);
+        expect(library.empty()) << (library.empty() ? "" : library.front().text());
+        write("low/low.project.xdef.ts", identity("low", 0));
+        const auto undeclared = lint::run(parent / "top", rules);
+        expect(undeclared.size() == 1U) << "a repository of the system that the identity does not name";
         std::error_code error;
         std::filesystem::remove_all(parent, error);
     };

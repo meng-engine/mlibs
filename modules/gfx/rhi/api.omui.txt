@@ -2,11 +2,32 @@
 export import mlibs.rhi.api;
 == mlibs.rhi.api
 export import :types;
+export import :alike;
 export import :commands;
 export import :device;
 export import :remembering;
 export import :shared;
+export import :tables;
 export import :wire;
+== mlibs.rhi.api:alike
+namespace mlibs::rhi {
+  class PipelineKeys {
+    [[nodiscard]] std::string of(const GraphicsPipelineDesc& description, const ShaderCode& vertex, const ShaderCode& fragment);
+    [[nodiscard]] std::string of(const ComputePipelineDesc& description, const ShaderCode& code);
+  };
+  template <class Native> class Alike {
+    struct One {
+      Native native{…};
+      std::uint32_t held = 0;
+    };
+    using Entry = typename std::map<std::string, One>::iterator;
+    static constexpr std::size_t kept_unheld = 256;
+    [[nodiscard]] std::optional<Entry> take(const std::string& key);
+    [[nodiscard]] Entry add(std::string key, Native native);
+    void leave(Entry one, const auto& release);
+    void release_all(const auto& release);
+  };
+}
 == mlibs.rhi.api:commands
 namespace mlibs::rhi {
   enum class LoadOp : std::uint8_t { clear, load, dont_care };
@@ -239,6 +260,17 @@ namespace mlibs::rhi {
     [[nodiscard]] Result<void> wait_idle() override;
   };
 }
+== mlibs.rhi.api:tables
+namespace mlibs::rhi {
+  template <class BufferSlot, class TextureSlot, class SamplerSlot, class GraphicsSlot, class ComputeSlot> class Tables : public Device {
+    [[nodiscard]] std::size_t live() const noexcept override;
+    [[nodiscard]] std::optional<BufferDesc> describe(Buffer b) const noexcept override;
+    [[nodiscard]] std::optional<TextureDesc> describe(Texture t) const noexcept override;
+    [[nodiscard]] bool exists(Sampler s) const noexcept override;
+    [[nodiscard]] std::optional<GraphicsPipelineInfo> describe(GraphicsPipeline p) const noexcept override;
+    [[nodiscard]] std::optional<ComputePipelineInfo> describe(ComputePipeline p) const noexcept override;
+  };
+}
 == mlibs.rhi.api:types
 namespace mlibs::rhi {
   enum class Errc : std::uint8_t { unsupported, invalid, out_of_memory, device_lost, backend, };
@@ -433,6 +465,11 @@ namespace mlibs::rhi {
   [[nodiscard]] GraphicsPipelineInfo info_of(const GraphicsPipelineDesc& d) noexcept;
   struct ComputePipelineInfo {
     Counts shader;
+  };
+  struct Target {
+    std::uintptr_t value = 0;
+    [[nodiscard]] constexpr explicit operator bool() const noexcept;
+    friend constexpr bool operator==(Target a, Target b) noexcept;
   };
   struct Submission {
     std::uint64_t id = 0;
