@@ -190,4 +190,11 @@ struct KeyName {
 // Removes the key under `name` (not_found when there is none).
 [[nodiscard]] Result<void> forget(const KeyName& name);
 
+// The key a program signs with: the seed `file` holds as hex, else the one kept under `name`, made there on first use.
+struct Held {
+    SigningKey                 key;
+    std::optional<std::string> not_kept;  // why the keyring does not keep a key made now: the caller says it, or refuses
+};
+[[nodiscard]] std::expected<Held, std::string> key_of(const std::optional<std::filesystem::path>& file, const KeyName& name);
+
 }  // namespace mlibs::crypto

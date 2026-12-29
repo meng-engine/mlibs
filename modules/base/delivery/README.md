@@ -2,7 +2,7 @@
 
 A built directory as a static host sends it: every file's bytes and its bytes as gzip, what a visitor downloads (compressed where the host compresses the kind, as stored where not), budgets over patterns of paths and their verdicts — a budget that states no most is a share: counted and held to nothing — and the manifest of it all as data (`delivery@1`).
 
-Label: **preview**. A tool's shared library: `oweb` writes a site's manifest with it, and the repository's tool serves and measures with it. Its own package because zlib is a dependency a library below it should not carry.
+Label: **preview**. A library of tools and programs: `oweb` writes a site's manifest with it, and the repository's tool serves and measures with it. Its own package because zlib is a dependency a library below it should not carry.
 
 ```cpp
 const auto manifest = mlibs::delivery::measure("dist", std::array{
@@ -21,11 +21,11 @@ An asset is referenced by what it is, `{kind, hash}` (`"mesh"`, `"sha256:<hex>"`
 
 ## Files distributed as one signed file (feature `bundle`)
 
-`mlibs.delivery.bundle`: a bundle (`bundle@1`) is one gzip member of three parts — the manifest, what it is (`kind`, `name`, `version`) and each file's path, size and hash, as one line of JSON; the seal, the publisher's Ed25519 public key and its signature of that line's bytes (mlibs.crypto), as a second line; then the files' bytes in the manifest's order. `read_bundle` checks the signature over the line as it came (no form made again to check), each file against its hash, each path inside the bundle (no `..`, no absolute path, no `\`), that no byte is left over, and, when told one, the publisher; each failure says what and where. `files_of` lists a directory's files in order of path, leaving out entries whose names begin with `.`; `unpack` writes them under a directory. Meng Studio packs its plugins and a project's assets with it (`mstudio pack`, `mstudio install`).
+`mlibs.delivery.bundle`: a bundle (`bundle@1`) is one gzip member of three parts — the manifest, what it is (`kind`, `name`, `version`) and each file's path, size and hash, as one line of JSON; the seal, the publisher's Ed25519 public key and its signature of that line's bytes (mlibs.crypto), as a second line; then the files' bytes in the manifest's order. `read_bundle` checks the signature over the line as it came (no form made again to check), each file against its hash, each path inside the bundle (no `..`, no absolute path, no `\`), that no byte is left over, and, when told one, the publisher; each failure says what and where. `files_of` lists a directory's files in order of path, leaving out entries whose names begin with `.`; `unpack` writes them under a directory. An application is packed and installed by it ([omui.app](https://github.com/meng-engine/omui/tree/main/modules/app)), and a project's assets are (`mstudio pack`, `mstudio install`).
 
 ```cpp
 auto files = mlibs::delivery::files_of("plugins/notes");
-const std::string sealed = mlibs::delivery::write_bundle({.kind = "plugin", .name = "notes", .version = "0.1.0", .files = *files}, key);
+const std::string sealed = mlibs::delivery::write_bundle({.kind = "app", .name = "notes", .version = "0.1.0", .files = *files}, key);
 auto bundle = mlibs::delivery::read_bundle(sealed, publisher_hex);   // or why not: altered, another publisher, …
 ```
 

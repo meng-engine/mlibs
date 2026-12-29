@@ -1,7 +1,7 @@
 == mlibs.build.compose
 export import mlibs.build.plan;
 namespace mlibs::build::compose {
-  enum class Targets : std::uint8_t { all, desktop, web, android };
+  enum class Targets : std::uint8_t { all, desktop, web, android, image };
   struct provider {
     std::string feature;
     std::string package;

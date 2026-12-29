@@ -43,6 +43,10 @@ struct Modifiers {
 
 [[nodiscard]] std::string_view name(Key k) noexcept;      // "A", "PageUp", "F5"
 [[nodiscard]] std::optional<Key> parse_key(std::string_view text) noexcept;
+// Whether a key writes something where no command is held: a letter, a digit, a mark, the space bar.
+[[nodiscard]] constexpr bool writes(Key k) noexcept {
+    return (k >= Key::a && k <= Key::digit9) || k == Key::space || (k >= Key::minus && k <= Key::slash);
+}
 
 // What `Mod` means where the bindings are read: Control until said otherwise.
 [[nodiscard]] Modifier primary_modifier() noexcept;

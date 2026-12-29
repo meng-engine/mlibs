@@ -7,8 +7,10 @@
 export module mlibs.rhi.api;
 
 export import :types;
+export import :alike;
 export import :commands;
 export import :device;
 export import :remembering;
 export import :shared;
+export import :tables;
 export import :wire;

@@ -600,7 +600,10 @@ std::optional<std::string> dependency_at(const Workspace& workspace, std::string
         if (const auto found = mlibs::xdef::beside(workspace.root, *address, name)) {
             fs::path from = fs::absolute(workspace.root).lexically_normal();
             if (!from.has_filename()) from = from.parent_path();
-            at->second = resolved(".", mcpplibs::os::fs::generic_utf8(found->lexically_relative(from)));
+            std::string path = resolved(".", mcpplibs::os::fs::generic_utf8(found->lexically_relative(from)));
+            // A checkout that says no identity is no repository of this system but someone else's library, as one of the
+            // package index is: the order between projects says nothing of it. The specification has none and is known by its place.
+            if (const std::string checkout = checkout_of(path); !path.starts_with("../") || checkout == "../spec" || !identities_in(workspace.root, checkout).empty()) at->second = std::move(path);
         }
     return at->second.empty() ? std::nullopt : std::optional(at->second);
 }

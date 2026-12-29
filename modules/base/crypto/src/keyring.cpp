@@ -79,4 +79,25 @@ Result<void> forget(const KeyName& name) {
     return {};
 }
 
+std::expected<Held, std::string> key_of(const std::optional<std::filesystem::path>& file,
+                                        const KeyName& name) {
+    if (file) {
+        const std::string named = mcpplibs::os::fs::generic_utf8(*file);
+        const auto text = mcpplibs::os::fs::read(*file);
+        if (!text) return std::unexpected(std::format("{}: {}", named, text.error().message()));
+        std::string hex = *text;
+        while (!hex.empty() && (hex.back() == '\n' || hex.back() == '\r' || hex.back() == ' '))
+            hex.pop_back();
+        const auto seed = from_hex(hex);
+        if (!seed) return std::unexpected(std::format("{}: a key is its seed, 64 hexadecimal digits", named));
+        auto key = SigningKey::from_seed(*seed);
+        if (!key) return std::unexpected(std::format("{}: {}", named, key.error().text()));
+        return Held{std::move(*key), std::nullopt};
+    }
+    if (auto kept = load(name)) return Held{std::move(*kept), std::nullopt};
+    Held made{SigningKey::generate(), std::nullopt};
+    if (auto stored = store(made.key, name); !stored) made.not_kept = stored.error().text();
+    return made;
+}
+
 }  // namespace mlibs::crypto

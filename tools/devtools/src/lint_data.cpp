@@ -750,18 +750,21 @@ std::vector<Problem> check_data(const Workspace& workspace, std::span<const std:
                     }
                 }
             }
-            // What a root's manifest says it installs (`installs`: a provider's package → its feature and targets; a
-            // build's report reads it) is what its build program's rows say, and names features the manifest has.
+            // What a root's manifest says it installs (`installs`: a provider's package → its feature and targets, and
+            // the feature that asks for it in an image; a build's report reads it) is what its build program's rows say, and names features the manifest has.
             if (const auto* rows = deps::table_at(compose, "installs")) {
                 const std::string program = mcpplibs::os::fs::read(root / mcpplibs::os::fs::from_utf8(member.path) / "build.mcpp").value_or("");
-                for (const auto& [key, row] : *rows) {
-                    const std::string name(key.str());
-                    const std::string feature = row.as_table() && row.as_table()->get("feature") ? row.as_table()->get("feature")->value_or(std::string{}) : std::string{};
+                const auto held = [&](const std::string& name, const std::string& feature) {
                     if (feature.empty() || !program.contains("\"" + name + "\"") || !program.contains("\"" + feature + "\""))
                         add("compose", member.path + "/mcpp.toml", std::format("`installs` lists {} by feature `{}`, and build.mcpp has no such row", name, feature));
                     else if (const auto* features = deps::table_at(&*member.data, "features");
                              !features || !features->get(feature))
                         add("compose", member.path + "/mcpp.toml", std::format("`installs` names the feature `{}`, which [features] does not have", feature));
+                };
+                for (const auto& [key, said] : *rows) {
+                    const auto* row = said.as_table();
+                    held(std::string(key.str()), row && row->get("feature") ? row->get("feature")->value_or(std::string{}) : std::string{});
+                    if (row && row->get("image")) held(std::string(key.str()), row->get("image")->value_or(std::string{}));
                 }
             }
             // A root's build program names the providers its unit installs (mlibs.build.compose: `.package = "…"`): each

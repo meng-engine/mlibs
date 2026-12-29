@@ -37,7 +37,7 @@ mlibs.json = { path = "../json" }
 mlibs.utils = { path = "../utils" }  # mlibs.apart: the mark before a listing (data a page carries apart until it is read)
 mlibs.ts = { path = "../ts" }      # a catalog module evaluated
 mlibs.xdef = { path = "../xdef" }  # a declared file's name and format
-mcpplibs.os = "0.4.24"
+mcpplibs.os = "0.4.27"
 mcpplibs.cmdline = { version = "0.7.0", features = ["agent-skills"] }
 
 [dev-dependencies]

@@ -33,9 +33,10 @@ export import mlibs.build.plan;
 
 export namespace mlibs::build::compose {
 
-// The targets a provider is installed on: every one, or the desktops (not the Web, not Android) — where the
-// root's manifest has the provider's package as a dependency.
-enum class Targets : std::uint8_t { all, desktop, web, android };
+// The targets a provider is installed on: every one, or the desktops (not the Web, not Android, not an image) — where the
+// root's manifest has the provider's package as a dependency. `image`: one file for every system, built for openkal, where
+// no system's own library is.
+enum class Targets : std::uint8_t { all, desktop, web, android, image };
 
 // One provider the root may install: the root's feature that asks for it, the module of its package (imported by
 // the unit; the package is a dependency of the root on `targets`, and says `provides` in its manifest), and the
@@ -85,7 +86,8 @@ struct target_facts {
 // The composition of a build, read from its resolved graph (mcpp's `graph_file`, JSON): every slot a package of
 // the graph declares (`[package.metadata.openmui.compose] slots`), who owns it, the packages that provide at it
 // (`provides`), and for each whether a composition root (`root = true`) installs it in this build — the root's
-// row for it (`[….compose.installs] "<package>" = { feature = "…", targets = "desktop" }`), the root's features and the target say — or why
+// row for it (`[….compose.installs] "<package>" = { feature = "…", targets = "desktop" }`, and `image = "…"`, the feature that
+// asks for it in an image where that is another), the root's features and the target say — or why
 // not; a slot nothing is installed at says so (`absent`: "left-out" where a provider is in the graph and its
 // feature is off or its target is another, "none" where the graph has no provider). JSON, `composition@1`;
 // the problem, when the graph does not read.
