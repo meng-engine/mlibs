@@ -130,6 +130,29 @@ static UTest cases{"ts.source", [] {
         expect(moved.has_value() && moved->find("crate(\"c1\")") < moved->find("id: \"floor\"")) << text_of(moved);
     };
 
+    "a pointer goes on through what computes a value: a call's arguments, what an arrow function gives"_test = [] {
+        const std::string text = "const list = [a, b];\nexport default view(\"bar\", row({ gap: 8 }, [each(places, (place) => tool({ label: tr(\"x\") }), place.shown), ...more]));\n";
+        const auto at = [&](std::string_view pointer) { return std::string(source::written_at(text, pointer).value_or("nothing")); };
+        expect(at("/(0") == "\"bar\"" && at("/(1/(0/gap") == "8") << at("/(0") << " " << at("/(1/(0/gap");
+        expect(at("/(1/(1/0/(1/=>") == "tool({ label: tr(\"x\") })" && at("/(1/(1/0/(1/=>/(0/label") == "tr(\"x\")" && at("/(1/(1/0/(2") == "place.shown") << at("/(1/(1/0/(1/=>");
+        expect(at("/(1/(2") == "nothing" && at("/(1/(0/none") == "nothing" && at("/(0/(0") == "nothing");
+        expect(at("/(1/()") == "row" && at("/=list/1") == "b" && at("/=none") == "nothing");
+        const auto called = source::set(text, "/(1/()", "column", true);
+        expect(called && called->contains("view(\"bar\", column({ gap: 8 }")) << (called ? *called : called.error());
+        const auto without = source::remove(text, "/=list");
+        expect(without && without->starts_with("export default view(")) << (without ? *without : without.error());
+        expect(source::set(text, "/=list", "[c]", true).value_or("").starts_with("const list = [c];\nexport"));
+        // What computes a value is replaced where that is asked for, and is refused where it is not.
+        expect(!source::set(text, "/(1/(1/0/(1/=>/(0/label", "true"));
+        const auto set = source::set(text, "/(1/(1/0/(1/=>/(0/label", "true", true);
+        expect(set && set->contains("tool({ label: true })")) << (set ? *set : set.error());
+        const auto argument = source::set(text, "/(1/(1/0/(1/=>/(1", "[icon()]");
+        expect(argument && argument->contains("tool({ label: tr(\"x\") }, [icon()])")) << (argument ? *argument : argument.error());
+        expect(!source::set(text, "/(1/(1/0/(1/=>/(2", "1")) << "none before it";
+        const auto added = source::set(text, "/(1/(1/0/(1/=>/(0/icon", "\"play\"");
+        expect(added && added->contains("tool({ label: tr(\"x\"), icon: \"play\" })")) << (added ? *added : added.error());
+    };
+
     "a module with no default export, and text that does not read, are said so"_test = [] {
         expect(!source::place("const a = 1;\n", "/a").has_value());
         const auto open = source::place("{ \"a\": [1, 2 }", "/a");

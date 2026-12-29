@@ -31,6 +31,10 @@ struct DataOptions {
     std::size_t stack_bytes = script_stack();     // the stack its calls may use, deeper is a problem
     std::chrono::milliseconds time{2000};         // how long it may run
     std::vector<NamedModule> modules;             // what it may import by name
+    // Modules that are made for whoever imports them: a file's JavaScript before it runs, each line where it was; and a
+    // module by its name, where it is one of the owner's. The same for the same text: what is kept is kept by the modules.
+    std::function<std::string(std::string code)> prepared;
+    std::function<std::optional<std::string>(std::string_view name)> named;
     std::string exported = "default";             // which of its exports is asked for
     std::map<std::filesystem::path, std::string> texts;  // a file's text in place of the file's: a write in flight
     bool calls = false;  // a project's contents say in which calls each object and list was made (`Export::called`)

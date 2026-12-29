@@ -80,15 +80,22 @@ struct Place {
     std::string what;  // what computes it, when it is computed: "a call", "a name", "a spread" …
 };
 
+// A pointer may go on through what computes a value: `(1` is a call's second argument, `()` what is called, `=>` what an
+// arrow function gives (`/(1/children/0`). One that begins so is of the default export as it is written, `define…(` and
+// all; one that begins with `=name`, of the module's constant of that name.
+
 // The place of the value `pointer` names. A value under a computed one is placed at what computes it. Error: the
 // pointer leads nowhere written (a member the object lacks, an index past the end), or the text is not read.
 [[nodiscard]] std::expected<Place, std::string> place(std::string_view text, std::string_view pointer);
 // The value at `pointer` as it is written, when it is written as itself.
 [[nodiscard]] std::optional<std::string_view> value_at(std::string_view text, std::string_view pointer);
+// What stands there, a value or what computes it.
+[[nodiscard]] std::optional<std::string_view> written_at(std::string_view text, std::string_view pointer);
 
 // `value` (JSON text) at `pointer`: replaced where it is written, or added to the object it belongs in. Error: the
-// pointer leads nowhere, or the value is computed (the message names where, and the two ways out).
-[[nodiscard]] std::expected<std::string, std::string> set(std::string_view text, std::string_view pointer, std::string_view value);
+// pointer leads nowhere, or the value is computed (the message names where, and the two ways out) — `computed`: then what
+// computes it is replaced.
+[[nodiscard]] std::expected<std::string, std::string> set(std::string_view text, std::string_view pointer, std::string_view value, bool computed = false);
 // `value` into the array at `array` before its element `index` (its length or more: at its end).
 [[nodiscard]] std::expected<std::string, std::string> insert(std::string_view text, std::string_view array, std::size_t index,
                                                              std::string_view value);

@@ -204,6 +204,36 @@ JSModuleDef* compiled(JSContext* context, const std::string& code, const char* n
     return definition;
 }
 
+// A module an owner gives is one text for every host of the process: the engine reads it once, and after that what came of it.
+JSModuleDef* compiled_once(JSContext* context, const std::string& code, const char* name) {
+    static std::mutex                                                                       mutex;
+    static std::map<std::pair<std::string, std::string>, std::shared_ptr<const std::string>> made;  // the engine's bytes, of this process
+    std::pair<std::string, std::string> key{name, code};
+    std::shared_ptr<const std::string>  kept;
+    {
+        const std::lock_guard held(mutex);
+        if (const auto known = made.find(key); known != made.end()) kept = known->second;
+    }
+    // (Outside of the lock: a module read is resolved, and those that it imports are asked for here.)
+    const JSValue module = kept ? JS_ReadObject(context, reinterpret_cast<const std::uint8_t*>(kept->data()), kept->size(), JS_READ_OBJ_BYTECODE)
+                                : JS_Eval(context, code.data(), code.size(), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(module)) return nullptr;
+    if (std::size_t size = 0; !kept) {
+        if (std::uint8_t* const written = JS_WriteObject(context, &size, module, JS_WRITE_OBJ_BYTECODE)) {
+            auto bytes = std::make_shared<const std::string>(reinterpret_cast<const char*>(written), size);
+            js_free(context, written);
+            const std::lock_guard held(mutex);
+            if (made.size() >= 256) made.clear();  // of a file edited all day
+            made.insert_or_assign(std::move(key), std::move(bytes));
+        } else {
+            JS_FreeValue(context, JS_GetException(context));  // read again the next time
+        }
+    }
+    auto* definition = static_cast<JSModuleDef*>(JS_VALUE_GET_PTR(module));
+    JS_FreeValue(context, module);
+    return definition;
+}
+
 constexpr std::array<std::string_view, 7> suffixes{"", ".ts", ".mts", ".js", ".mjs", "/index.ts", "/index.js"};
 
 bool by_path(std::string_view name) { return name.starts_with("./") || name.starts_with("../") || name.starts_with("/"); }
@@ -241,7 +271,7 @@ JSModuleDef* load(JSContext* context, const char* name, void*) {
             JS_ThrowReferenceError(context, "%s", impl.modules.refusal(asked).c_str());
             return nullptr;
         }
-        return compiled(context, *source, name);
+        return compiled_once(context, *source, name);
     }
     if (impl.modules.named) {
         if (auto source = impl.modules.named(asked)) {
@@ -249,7 +279,7 @@ JSModuleDef* load(JSContext* context, const char* name, void*) {
                 JS_ThrowReferenceError(context, "%s", source->error().c_str());
                 return nullptr;
             }
-            return compiled(context, **source, name);
+            return compiled_once(context, **source, name);
         }
     }
     const std::string file(unversioned(asked));
