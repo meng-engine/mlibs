@@ -123,6 +123,7 @@ namespace mlibs::input {
   [[nodiscard]] constexpr Modifiers operator|(Modifier a, Modifier b) noexcept;
   [[nodiscard]] std::string_view name(Key k) noexcept;
   [[nodiscard]] std::optional<Key> parse_key(std::string_view text) noexcept;
+  [[nodiscard]] constexpr bool writes(Key k) noexcept;
   [[nodiscard]] Modifier primary_modifier() noexcept;
   void set_primary_modifier(Modifier primary) noexcept;
   struct Chord {
