@@ -150,6 +150,38 @@ export default defineContract({
         expect(problem_of(dir, "import { y } from \"./missing\";\nexport default y;").contains("no module"));
     };
 
+    "a module made for whoever imports it: the file's code before it runs, and a module by its name"_test = [] {
+        const auto dir = scratch("made");
+        ts::DataOptions options = defined();
+        options.prepared = [](std::string code) {
+            const auto at = code.find("\"parts\"");
+            return at == std::string::npos ? code : code.replace(at, 7, "\"parts:bolt\"");
+        };
+        options.named = [](std::string_view name) { return name.starts_with("parts:") ? std::optional(std::format("export const {0} = {{ part: \"{0}\" }};", name.substr(6))) : std::nullopt; };
+        write(dir / "case.ts", "import { defineConfig } from \"test/define\";\nimport { bolt } from \"parts\";\nexport default defineConfig({ uses: bolt });\n");
+        const auto data = ts::evaluate(dir / "case.ts", options);
+        expect(data && data->json == R"({"uses":{"part":"bolt"}})") << (data ? data->json : data.error().text());
+        // One that imports another of the owner's; and both again, and from several threads: what was read once is the same.
+        options.named = [](std::string_view name) {
+            return name == "parts:bolt"   ? std::optional<std::string>("import { size } from \"parts:size\"; export const bolt = { part: \"bolt\", size: size(2) };")
+                   : name == "parts:size" ? std::optional<std::string>("export const size = (of) => of * 4;")
+                                          : std::nullopt;
+        };
+        std::atomic<int> same{0};
+        {
+            std::vector<std::jthread> all;
+            for (int thread = 0; thread < 4; ++thread)
+                all.emplace_back([&] {
+                    for (int turn = 0; turn < 5; ++turn)
+                        if (const auto again = ts::evaluate(dir / "case.ts", options); again && again->json == R"({"uses":{"part":"bolt","size":8}})") ++same;
+                });
+        }
+        expect(same == 20) << same.load();
+        options.prepared = {};
+        const auto unmade = ts::evaluate(dir / "case.ts", options);
+        expect(!unmade && unmade.error().text().contains("parts")) << "a name nobody makes";
+    };
+
     "it stops: a loop that does not end runs out of its time; a problem names the file and line"_test = [] {
         const auto dir = scratch("bounded");
         const auto start = std::chrono::steady_clock::now();

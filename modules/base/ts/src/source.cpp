@@ -288,8 +288,8 @@ public:
     explicit Resolver(const Code& code, bool follows = true) : code_(code), follows_(follows) {}
 
     // The document's value: a JSON text's whole; a module's default export, through its define call and the
-    // `const` it names.
-    std::expected<Value, std::string> root() {
+    // `const` it names. `as_written`: the call itself, for a pointer that goes into its arguments.
+    std::expected<Value, std::string> root(bool as_written = false) {
         if (code_.json()) return Value{0, code_.size() - 1, true, {}, std::nullopt};
         std::size_t depth = 0;
         for (std::size_t index = 0; index + 1 < code_.size(); ++index) {
@@ -300,6 +300,7 @@ public:
             Value value = classify(index + 2, expression_end(code_, index + 2));
             for (int hop = 0; hop < 8 && !value.literal; ++hop) {
                 if (value.what == "a call") {
+                    if (as_written) break;
                     const std::size_t open = call_open(value.first);
                     const auto arguments = code_.items(open);
                     if (arguments.empty()) return std::unexpected(std::string("the default export's define call has no argument"));
@@ -316,6 +317,22 @@ public:
             return value;
         }
         return std::unexpected(std::string("the module has no default export (`export default define…({ … })`)"));
+    }
+
+    // The value of the module's own `const` of that name; its item is the statement.
+    std::expected<Value, std::string> constant(std::string_view name) {
+        std::size_t depth = 0;
+        for (std::size_t index = 0; index + 3 < code_.size(); ++index) {
+            const std::string_view word = code_.word(index);
+            if (word == "{" || word == "[" || word == "(") ++depth;
+            if (closing(word) && depth > 0) --depth;
+            if (depth != 0 || word != "const" || !code_.is(index + 1, name) || !code_.is(index + 2, "=")) continue;
+            const std::size_t last = expression_end(code_, index + 3);
+            Value value = classify(index + 3, last);
+            value.item = std::pair{index > 0 && code_.is(index - 1, "export") ? index - 1 : index, code_.is(last + 1, ";") ? last + 1 : last};
+            return value;
+        }
+        return std::unexpected(std::format("the module has no `const {}`", name));
     }
 
     // What `first`..`last` is: a literal, or what computes it.
@@ -354,6 +371,7 @@ public:
     // The member `key` of an object literal, or element `key` of an array literal: nothing when it is not written
     // (and could come from nothing else). A member a later spread or computed key may give is computed there.
     std::expected<std::optional<Value>, std::string> lookup(const Value& container, std::string_view key) {
+        if (in_code(key)) return part(container, key);
         const std::size_t open = container.first;
         if (code_.is(open, "{")) {
             const auto list = code_.items(open);
@@ -385,6 +403,40 @@ public:
             return std::optional(std::move(value));
         }
         return std::unexpected(std::string("holds no members"));
+    }
+
+    // Of what computes a value, the part a token names: `(1`, an argument of a call; `()`, what is called; `=>`, what an arrow
+    // function gives.
+    static bool in_code(std::string_view key) { return key == "=>" || key.starts_with('('); }
+    std::expected<std::optional<Value>, std::string> part(const Value& container, std::string_view key) {
+        if (key == "=>") {
+            for (std::size_t index = container.first; index < container.last; ++index) {
+                if (const std::size_t partner = code_.partner(index); partner != none && partner > index) {
+                    index = partner;
+                    continue;
+                }
+                const std::size_t after = code_.is(index, "=>") ? index + 1 : code_.is(index, "=") && code_.is(index + 1, ">") ? index + 2 : none;
+                if (after == none) continue;
+                if (code_.is(after, "{")) return std::optional(computed(after, container.last, "a function's body"));
+                return std::optional(classify(after, container.last));
+            }
+            return std::unexpected(std::string("is no arrow function"));
+        }
+        const std::size_t open = container.what == "a call" ? call_open(container.first) : none;
+        if (key == "()" && open != none) {
+            Value called = computed(container.first, open - 1, "a name");
+            called.item = std::pair{container.first, open - 1};
+            return std::optional(std::move(called));
+        }
+        std::size_t index = 0;
+        const std::string_view digits = key.substr(1);
+        if (const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), index); error != std::errc{} || end != digits.data() + digits.size() || open == none)
+            return std::unexpected(std::string("is no call"));
+        const auto arguments = code_.items(open);
+        if (index >= arguments.size()) return std::optional<Value>();
+        Value value = classify(arguments[index].first, arguments[index].second);
+        value.item = arguments[index];
+        return std::optional(std::move(value));
     }
 
     // The value of the member written at `first`..`last` with its key at `key_token`.
@@ -461,10 +513,11 @@ std::string refusal(const Code& code, std::string_view pointer, const Value& val
 
 // The value `tokens` names: a computed one on the way stops it (the caller sees it is not literal).
 std::expected<Value, std::string> resolve(const Code& code, Resolver& resolver, std::span<const std::string> tokens) {
-    auto value = resolver.root();
+    const bool named = !tokens.empty() && tokens.front().starts_with('=') && tokens.front() != "=>";
+    auto value = named ? resolver.constant(std::string_view(tokens.front()).substr(1)) : resolver.root(!tokens.empty() && Resolver::in_code(tokens.front()));
     if (!value) return value;
-    for (std::size_t index = 0; index < tokens.size(); ++index) {
-        if (!value->literal) return value;
+    for (std::size_t index = named ? 1 : 0; index < tokens.size(); ++index) {
+        if (!value->literal && !Resolver::in_code(tokens[index])) return value;
         auto next = resolver.lookup(*value, tokens[index]);
         if (!next) return std::unexpected(std::format("`{}` {}", pointer_of(tokens.first(index)), next.error()));
         if (!*next) return std::unexpected(std::format("`{}` leads nowhere written", pointer_of(tokens.first(index + 1))));
@@ -489,7 +542,7 @@ std::expected<Parent, std::string> parent_of(std::string_view text, std::string_
     Resolver resolver(*code);
     auto parent = resolve(*code, resolver, std::span(tokens).first(tokens.size() - 1));
     if (!parent) return std::unexpected(parent.error());
-    if (!parent->literal) return std::unexpected(refusal(*code, pointer, *parent));
+    if (!parent->literal && !Resolver::in_code(tokens.back())) return std::unexpected(refusal(*code, pointer, *parent));
     auto child = resolver.lookup(*parent, tokens.back());
     if (!child) return std::unexpected(std::format("`{}` {}", pointer_of(std::span(tokens).first(tokens.size() - 1)), child.error()));
     return Parent{std::move(*code), std::move(tokens), std::move(*parent), std::move(*child)};
@@ -1225,14 +1278,44 @@ std::optional<std::string_view> value_at(std::string_view text, std::string_view
     return text.substr(found->begin, found->end - found->begin);
 }
 
-std::expected<std::string, std::string> set(std::string_view text, std::string_view pointer, std::string_view value) {
+std::optional<std::string_view> written_at(std::string_view text, std::string_view pointer) {
+    const auto found = place(text, pointer);
+    return found ? std::optional(text.substr(found->begin, found->end - found->begin)) : std::nullopt;
+}
+
+namespace {
+
+// `=name`: the module's own constant, by itself.
+std::optional<std::string> constant_of(std::string_view pointer) {
+    const auto tokens = mlibs::json::pointer_tokens(pointer).value_or(std::vector<std::string>{});
+    return tokens.size() == 1 && tokens[0].starts_with('=') && tokens[0] != "=>" ? std::optional(tokens[0].substr(1)) : std::nullopt;
+}
+
+}  // namespace
+
+std::expected<std::string, std::string> set(std::string_view text, std::string_view pointer, std::string_view value, bool computed) {
+    if (const auto name = constant_of(pointer)) {
+        const auto found = place(text, pointer);
+        if (!found) return std::unexpected(found.error());
+        if (!computed && !found->literal) return std::unexpected(std::format("`{}` is computed at {}:{}: change the code there", *name, found->line, found->column));
+        return spliced(text, found->begin, found->end, value);
+    }
     auto found = parent_of(text, pointer, "set");
     if (!found) return std::unexpected(found.error());
     const Code& code = found->code;
     if (found->child) {
+        if (computed && found->child->item) {
+            // The member's value, or the element, as it stands there: `{ name }` becomes `{ name: value }`.
+            const auto [first, last] = *found->child->item;
+            if (code.is(found->parent.first, "{")) return with_member(code, found->parent.first, found->tokens.back(), value);
+            return spliced(code.text(), code.token(first).begin, code.token(last).end, value);
+        }
         if (!found->child->literal) return std::unexpected(refusal(code, pointer, *found->child));
         return spliced(code.text(), code.token(found->child->first).begin, code.token(found->child->last).end, value);
     }
+    // An argument more: the next one, after those there are.
+    if (const std::string& last = found->tokens.back(); last.starts_with('('))
+        if (const std::size_t open = Resolver(code).call_open(found->parent.first); open != none && index_of(std::string_view(last).substr(1)) == code.items(open).size()) return appended(code, open, value);
     if (!code.is(found->parent.first, "{")) return std::unexpected(std::format("`{}` leads nowhere written", pointer));
     return with_member(code, found->parent.first, found->tokens.back(), value);
 }
@@ -1273,6 +1356,15 @@ std::expected<std::string, std::string> rename(std::string_view text, std::strin
 }
 
 std::expected<std::string, std::string> remove(std::string_view text, std::string_view pointer) {
+    if (const auto name = constant_of(pointer)) {
+        const auto code = Code::of(text);
+        if (!code) return std::unexpected(code.error());
+        const auto found = Resolver(*code).constant(*name);
+        if (!found) return std::unexpected(found.error());
+        std::size_t from = code->token(found->item->first).begin, to = code->token(found->item->second).end;
+        if (indentation_at(text, from).size() == from - line_start_of(text, from) && to < text.size() && text[to] == '\n') from = line_start_of(text, from), ++to;
+        return spliced(text, from, to, "");
+    }
     auto found = parent_of(text, pointer, "taken out");
     if (!found) return std::unexpected(found.error());
     if (!found->child) return std::unexpected(std::format("`{}` leads nowhere written", pointer));

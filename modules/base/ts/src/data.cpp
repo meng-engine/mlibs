@@ -172,15 +172,19 @@ void add_modules(Host& host, const std::vector<NamedModule>& modules, std::vecto
 }
 
 // The named modules its options give, and the module's own files inside its root.
-Modules inside(std::filesystem::path root, const std::vector<NamedModule>& modules) {
+Modules inside(std::filesystem::path root, const DataOptions& options) {
     std::string named;
-    for (const auto& one : modules) named += std::format("{}\"{}\"", named.empty() ? "" : ", ", one.name);
+    for (const auto& one : options.modules) named += std::format("{}\"{}\"", named.empty() ? "" : ", ", one.name);
     return {.root = std::move(root),
             .refusal = [named](std::string_view name) {
                 return std::format("a data module imports {}{}its own files inside its directory, not `{}`", named, named.empty() ? "" : " and ", name);
             },
             .missing = [](std::string_view name) { return std::format("no module `{}`", name); },
-            .named = {}};
+            .named = [of = options.named](std::string_view name) -> std::optional<std::expected<std::string, std::string>> {
+                auto made = of ? of(name) : std::nullopt;
+                return made ? std::optional<std::expected<std::string, std::string>>(std::move(*made)) : std::nullopt;
+            },
+            .prepared = options.prepared ? [of = options.prepared](std::string_view, std::string code) { return of(std::move(code)); } : std::function<std::string(std::string_view, std::string)>{}};
 }
 
 std::unexpected<TsFailure> failed(const ScriptError& error) {
@@ -249,15 +253,16 @@ std::expected<Contents, TsFailure> contents(std::span<const std::filesystem::pat
     const auto root = options.root.empty() ? absolute(entries.front()).parent_path() : absolute(options.root);
     Contents out;
     std::map<std::string, Shifted, std::less<>> shifted;
-    Modules modules = inside(root, options.modules);
+    Modules modules = inside(root, options);
     if (marked)
-        modules.prepared = [&](std::string_view file, std::string code) {
+        modules.prepared = [&, then = std::exchange(modules.prepared, {})](std::string_view file, std::string code) {
+            const auto prepared = [&](std::string text) { return then ? then(file, std::move(text)) : text; };
             auto with = source::marked(code, out.literals.size() + 1);
-            if (!with) return code;
+            if (!with) return prepared(std::move(code));
             const std::string name = mcpplibs::os::fs::generic_utf8(mcpplibs::os::fs::from_utf8(file).lexically_relative(root));
             for (const std::size_t offset : with->literals) out.literals.push_back({name, offset});
             shifted.insert_or_assign(name, Shifted(code, with->added));
-            return std::move(with->code);
+            return prepared(std::move(with->code));
         };
     Host host(Language::plain, {.time = options.time, .memory_bytes = options.memory_bytes, .stack_bytes = options.stack_bytes}, std::move(modules));
     add_modules(host, options.modules, out.knobs, root);
@@ -392,9 +397,10 @@ std::expected<Data, TsFailure> evaluate_source(std::string_view source, std::str
     const auto root = options.root.empty() ? path.parent_path() : options.root.lexically_normal();
     std::vector<Knob> knobs;  // one export's evaluation says none: `contents` does
     Host host(Language::plain, {.time = options.time, .memory_bytes = options.memory_bytes, .stack_bytes = options.stack_bytes},
-              inside(root, options.modules));
+              inside(root, options));
     add_modules(host, options.modules, knobs, root);
     for (const auto& [file, text] : options.texts) host.change(file.lexically_normal(), text);
+    if (options.prepared) code = options.prepared(*std::move(code));
     auto result = run(host, *code, mcpplibs::os::fs::generic_utf8(path), options.exported);  // `/`-named: see evaluate()
     if (!result) {
         result.error().where = std::string(name);
