@@ -87,7 +87,7 @@ The lead ledger: our side against the strongest competitor, measured on one mach
 `bench apps` measures whole applications from outside their processes (tests/bench/competitors/apps): on an X server of its own (Xvfb), or with `--screen MONITOR` on this machine's display — its window manager, compositor and GPU, every window opened on that monitor and only each program's own window watched (its damage, its pixels: GetImage on the window) and pressed (input only while it is under the pointer, the window kept above the person's); every side drawn at scale 1 whatever the desktop's `Xft.dpi`; omui's programs given the machine's NVIDIA driver as `gpu --real` gives it (the toolchain's C library does not search the system's); each ledger record says the display, what each side drew with and the machine's power setting and load (`display`, `conditions`).
 
 ```text
-mlibs-devtools bench apps --screen HDMI-0 --no-build --rounds 10
+mlibs-devtools bench apps --screen <output> --no-build --rounds 10
 mlibs-devtools bench competitors --ledger --rounds 15
 mlibs-devtools lead capability --project omui --feature C --about "…" --test modules/projects/omui/apps/omui-mcp/tests/mcp_test.cpp --competitor webmcp=app-defined
 mlibs-devtools lead docs
