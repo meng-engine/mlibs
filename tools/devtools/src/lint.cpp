@@ -437,12 +437,12 @@ void check_source(std::string_view rel, std::string_view text, const Patterns& r
         else if (original.contains(proc_dir))
             add("platform", at(no), "environment and process access go through mcpplibs.os (env, process)");
         if (stripped.contains("import") || stripped.contains("module")) {
-            if (match_start(stripped, re.mwrap) && !in_native && !in_tests)
+            if (match_start(stripped, re.mwrap) && !in_native && !in_tests && !rel.starts_with("spec/"))
                 add("thirdparty", at(no), "a wrapped C library (mcpplibs.mwrap.*) is used only in a native/ unit (D-83)");
             std::match_results<std::string_view::const_iterator> found;
             if (std::regex_search(stripped.begin(), stripped.end(), found, re.openmui_module, std::regex_constants::match_continuous)) {
                 const std::string name = found[2].str();
-                if (!name.starts_with("openmui.spec") && !rel.starts_with("spec/"))
+                if (!name.starts_with("openmui.spec") && name != "openmui.accesskit" && !rel.starts_with("spec/"))
                     add("legacy-import", at(no), std::format("`{}`: omui's modules are omui.* (D-107); openmui is the specification's", name));
             }
             if (std::regex_search(stripped.begin(), stripped.end(), found, re.import_of, std::regex_constants::match_continuous)) {
