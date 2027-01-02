@@ -669,7 +669,9 @@ std::vector<Problem> check_manifests(const Workspace& workspace) {
         if (!file.ends_with("/mcpp.toml"))
             continue;
         const std::string directory = file.substr(0, file.rfind('/'));
-        if (listed.contains(directory) ||
+        // The specification's repository has packages beside its own (spec/accesskit): built and tested there, and here by
+        // whoever depends on them.
+        if (listed.contains(directory) || directory.starts_with("spec/") ||
             directory.starts_with("modules/projects/omui/modules/sdk/templates/") ||
             has_skipped_part(workspace.root, directory))
             continue;
